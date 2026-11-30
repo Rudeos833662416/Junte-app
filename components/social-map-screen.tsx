@@ -50,6 +50,8 @@ export function SocialMapScreen({ useGoogleProvider = false }: SocialMapScreenPr
   const mapRef = useRef<MapView | null>(null);
   const subscriptionRef = useRef<Location.LocationSubscription | null>(null);
   const venueReconcileTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const venueRequestIdRef = useRef(0);
+  const checkinRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const canSyncLocationRef = useRef(false);
   const didCenterInitiallyRef = useRef(false);
   const dismissedFocusVenueIdRef = useRef<string | null>(null);
@@ -82,6 +84,7 @@ export function SocialMapScreen({ useGoogleProvider = false }: SocialMapScreenPr
 
   const mapVenueFromRow = useCallback((venue: any): MapVenue | null => normalizeMapVenue(venue), []);
   const loadVenues = useCallback(async () => {
+    const requestId = ++venueRequestIdRef.current;
     const cacheKey = "junta2:map-venues:v1";
     const cachedPromise = AsyncStorage.getItem(cacheKey);
     const region = visibleRegion ?? (coordinates ? mapRegionFor(coordinates) : null);
@@ -92,6 +95,7 @@ export function SocialMapScreen({ useGoogleProvider = false }: SocialMapScreenPr
       query = query.gte("latitude", region.latitude - latRadius).lte("latitude", region.latitude + latRadius).gte("longitude", region.longitude - lngRadius).lte("longitude", region.longitude + lngRadius);
     }
     const { data, error } = await query.limit(200);
+    if (requestId !== venueRequestIdRef.current) return false;
     if (error) {
       try {
         const raw = await cachedPromise;
@@ -139,6 +143,13 @@ export function SocialMapScreen({ useGoogleProvider = false }: SocialMapScreenPr
     const { data, error } = await supabase.from("checkins").select("id, is_active, expires_at, venues(latitude, longitude)").eq("user_id", user.id).eq("status", "active").eq("is_active", true).gt("expires_at", new Date().toISOString()).limit(1).maybeSingle();
     if (!error) { setIsActive(Boolean(data)); const venue = data?.venues as { latitude?: number | null; longitude?: number | null } | null; if (venue?.latitude != null && venue?.longitude != null) setCoordinates({ latitude: venue.latitude, longitude: venue.longitude }); }
   }, [user]);
+  const scheduleCheckinRefresh = useCallback(() => {
+    if (checkinRefreshTimerRef.current) clearTimeout(checkinRefreshTimerRef.current);
+    checkinRefreshTimerRef.current = setTimeout(() => {
+      checkinRefreshTimerRef.current = null;
+      void Promise.all([loadFriendMarkersRef.current(), loadActiveStateRef.current()]);
+    }, 220);
+  }, []);
 
   const refreshMap = useCallback(async () => {
     setIsRefreshing(true);
@@ -168,10 +179,14 @@ export function SocialMapScreen({ useGoogleProvider = false }: SocialMapScreenPr
         if (venueReconcileTimerRef.current) clearTimeout(venueReconcileTimerRef.current);
         venueReconcileTimerRef.current = setTimeout(() => { void loadVenuesRef.current(); void loadTopVenuesRef.current(); }, 350);
       })
-      .on("postgres_changes", { event: "*", schema: "public", table: "checkins" }, () => { void loadFriendMarkersRef.current(); void loadActiveStateRef.current(); })
+      .on("postgres_changes", { event: "*", schema: "public", table: "checkins" }, scheduleCheckinRefresh)
       .subscribe((status) => { if (status === "SUBSCRIBED") void refreshMapRef.current(); });
-    return () => { if (venueReconcileTimerRef.current) clearTimeout(venueReconcileTimerRef.current); void supabase.removeChannel(channel); };
-  }, [user?.id]);
+    return () => {
+      if (venueReconcileTimerRef.current) clearTimeout(venueReconcileTimerRef.current);
+      if (checkinRefreshTimerRef.current) clearTimeout(checkinRefreshTimerRef.current);
+      void supabase.removeChannel(channel);
+    };
+  }, [scheduleCheckinRefresh, user?.id]);
 
   useEffect(() => {
     if (revision > 0) void refreshMap();
@@ -205,7 +220,7 @@ export function SocialMapScreen({ useGoogleProvider = false }: SocialMapScreenPr
       applyLocation(await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced, mayShowUserSettingsDialog: true })); subscriptionRef.current = await Location.watchPositionAsync(LOCATION_OPTIONS, applyLocation);
     } catch (error) { setErrorMessage(error instanceof Error ? error.message : "No pudimos obtener tu ubicación."); } finally { setIsRefreshing(false); }
   }, [applyLocation, user]);
-  useEffect(() => { void startTracking(); return () => { subscriptionRef.current?.remove(); subscriptionRef.current = null; canSyncLocationRef.current = false; }; }, [revision, startTracking]);
+  useEffect(() => { void startTracking(); return () => { subscriptionRef.current?.remove(); subscriptionRef.current = null; canSyncLocationRef.current = false; }; }, [startTracking]);
 
   const cameraFor = (next: Coordinates, perspective3D: boolean) => ({ center: next, pitch: perspective3D ? 48 : 0, heading: 0, altitude: perspective3D ? 980 : 1500, zoom: perspective3D ? 15.5 : 14.5 });
   useEffect(() => { if (!mapReady) return; const latitude = Number(params.focusLat); const longitude = Number(params.focusLng); if (Number.isFinite(latitude) && Number.isFinite(longitude)) mapRef.current?.animateCamera(cameraFor({ latitude, longitude }, is3D), { duration: 520 }); }, [is3D, mapReady, params.focusLat, params.focusLng]);
