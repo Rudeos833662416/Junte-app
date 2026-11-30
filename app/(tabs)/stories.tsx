@@ -2,7 +2,6 @@ import { ScreenContainer } from "@/components/screen-container";
 import { IconSymbol } from "@/components/ui/icon-symbol";
 import { useColors } from "@/hooks/use-colors";
 import { useAuth } from "@/hooks/use-auth";
-import { useAppRefresh } from "@/lib/app-refresh";
 import { supabase } from "@/lib/supabase";
 import * as ImagePicker from "expo-image-picker";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -180,7 +179,6 @@ function SegmentedStoryRing({ stories, avatarUrl, colors, viewedStoryIds }: { st
 export default function StoriesScreen({ embedded = false, requestedUserId: embeddedUserId, requestedStoryId: embeddedStoryId, onViewerClose }: { embedded?: boolean; requestedUserId?: string | null; requestedStoryId?: string | null; onViewerClose?: () => void }) {
   const colors = useColors();
   const { user } = useAuth({ autoFetch: true });
-  const { revision } = useAppRefresh();
   const { userId: routeUserId, storyId: routeStoryId } = useLocalSearchParams<{ userId?: string; storyId?: string }>();
   const requestedUserId = embeddedUserId ?? routeUserId;
   const requestedStoryId = embeddedStoryId ?? routeStoryId;
@@ -245,6 +243,8 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
   const viewerSheetTouchStartY = useRef<number | null>(null);
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fetchInFlightRef = useRef(false);
+  const storiesRequestIdRef = useRef(0);
+  const prefetchedStoryMediaRef = useRef(new Set<string>());
   const requestedUserConsumedRef = useRef<string | null>(null);
   const videoAdvancedStoryRef = useRef<number | null>(null);
   const closeStoryViewer = useCallback(() => {
@@ -282,6 +282,10 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
   useEffect(() => {
     if (!requestedUserId && !requestedStoryId) requestedUserConsumedRef.current = null;
   }, [requestedStoryId, requestedUserId]);
+
+  useEffect(() => {
+    prefetchedStoryMediaRef.current.clear();
+  }, [user?.id]);
 
   useEffect(() => {
     if (!user?.id) return;
@@ -359,6 +363,7 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
   const fetchStories = useCallback(async () => {
     if (fetchInFlightRef.current) return;
     fetchInFlightRef.current = true;
+    const requestId = ++storiesRequestIdRef.current;
     if (!user) {
       setGroupedStories([]);
       setIsLoading(false);
@@ -378,6 +383,7 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
         .limit(300);
 
       if (error) throw error;
+      if (requestId !== storiesRequestIdRef.current) return;
       const rows = (data ?? []) as StoryItem[];
       const userIds = [...new Set(rows.map((r) => r.user_id))];
 
@@ -457,11 +463,18 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
       setCachedStoryGroups(groups);
       setGroupedStories(groups);
       const urlsToPrefetch = [...new Set(groups.flatMap((group) => group.stories.map((story) => story.media_url).filter((url): url is string => Boolean(url))))].slice(0, MAX_PREFETCH_IMAGES);
-      void Promise.all(urlsToPrefetch.map((url) => RNImage.prefetch(url).catch(() => false)));
+      const imageUrlsToPrefetch = urlsToPrefetch.filter((url) => !prefetchedStoryMediaRef.current.has(url));
+      void Promise.all(imageUrlsToPrefetch.map(async (url) => {
+        const ready = await RNImage.prefetch(url).catch(() => false);
+        if (ready) prefetchedStoryMediaRef.current.add(url);
+        return ready;
+      }));
       const videosToWarm = [...new Set(groups.flatMap((group) => group.stories.filter((story) => story.media_type === "video").map((story) => story.media_url).filter((url): url is string => Boolean(url))))].slice(0, MAX_PREFETCH_VIDEOS);
-      void Promise.all(videosToWarm.map(async (url) => {
+      const videosToWarmNow = videosToWarm.filter((url) => !prefetchedStoryMediaRef.current.has(url));
+      void Promise.all(videosToWarmNow.map(async (url) => {
         const resolved = await resolveCachedVideoUri(url).catch(() => url);
         resolvedVideoCache.set(url, resolved);
+        prefetchedStoryMediaRef.current.add(url);
         return resolved;
       }));
       const requestKey = `${requestedUserId ?? ""}:${requestedStoryId ?? ""}`;
@@ -518,10 +531,6 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
       void supabase.removeChannel(channel);
     };
   }, [storyUserId]);
-
-  useEffect(() => {
-    if (revision > 0) void fetchStoriesRef.current();
-  }, [revision]);
 
   useEffect(() => () => {
     if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
