@@ -57,6 +57,7 @@ import {
   setDraft,
   clearDraft,
 } from "@/lib/chat-store";
+import { getChatMessageActionPolicy } from "@/lib/chat-message-actions-policy";
 
 const MAX_VOICE_DURATION_MS = 15 * 60 * 1000;
 
@@ -243,7 +244,7 @@ export default function ChatScreen() {
     };
   }, []);
 
-  const markAsRead = useCallback(
+  const markMessageAsRead = useCallback(
     async (friendId: string) => {
       if (!user) return;
       const readAt = new Date().toISOString();
@@ -295,7 +296,7 @@ export default function ChatScreen() {
         setCachedConversation(otherId, next);
         return next;
       });
-      await markAsRead(otherId);
+      await markMessageAsRead(otherId);
       const profile = await supabase.from("public_profiles").select("name, avatar_url").eq("id", otherId).maybeSingle();
       setOtherName(profile.data?.name?.trim() || initialName || "Chat");
       setOtherAvatar(profile.data?.avatar_url || initialAvatar || null);
@@ -305,7 +306,7 @@ export default function ChatScreen() {
     } finally {
       setLoading(false);
     }
-  }, [initialAvatar, initialName, markAsRead, otherId, user]);
+  }, [initialAvatar, initialName, markMessageAsRead, otherId, user]);
 
   const loadOlderMessages = useCallback(async () => {
     if (!user || !otherId || loadingOlder || !hasMoreMessages || messages.length === 0) return;
@@ -362,7 +363,7 @@ export default function ChatScreen() {
         setCachedConversation(otherId, next);
         return next as Message[];
       });
-      if (row.sender_id === otherId) void markAsRead(otherId);
+      if (row.sender_id === otherId) void markMessageAsRead(otherId);
     };
     channel.on("postgres_changes", { event: "INSERT", schema: "public", table: "direct_messages", filter: `recipient_id=eq.${user.id}` }, (payload) => {
       const row = payload.new as Message;
@@ -378,7 +379,7 @@ export default function ChatScreen() {
     return () => {
       void supabase.removeChannel(channel);
     };
-  }, [markAsRead, otherId, user]);
+  }, [markMessageAsRead, otherId, user]);
 
   useEffect(() => {
     if (!user || !otherId) return;
@@ -504,7 +505,19 @@ export default function ChatScreen() {
   };
 
   const editMessage = async (message: Message, body: string) => {
-    if (!user || !otherId || message.sender_id !== user.id || !body.trim()) return;
+    if (!user || !otherId || !body.trim()) return;
+    const policy = getChatMessageActionPolicy({
+      id: message.id,
+      senderId: message.sender_id,
+      currentUserId: user.id,
+      pending: Boolean(message.pending || message.mutationStatus === "failed"),
+      deleted: Boolean(message.deleted_at),
+      hasMedia: Boolean(message.media_path || message.audio_path || message.location_payload),
+    });
+    if (!policy.canEdit) {
+      Alert.alert("No se puede editar", "Solo puedes editar un mensaje propio ya enviado.");
+      return;
+    }
     const previous = message;
     const editedAt = new Date().toISOString();
     const optimistic = { ...message, body: body.trim(), edited_at: editedAt };
@@ -521,7 +534,19 @@ export default function ChatScreen() {
   };
 
   const deleteMessage = async (message: Message) => {
-    if (!user || !otherId || message.sender_id !== user.id) return;
+    if (!user || !otherId) return;
+    const policy = getChatMessageActionPolicy({
+      id: message.id,
+      senderId: message.sender_id,
+      currentUserId: user.id,
+      pending: Boolean(message.pending || message.mutationStatus === "failed"),
+      deleted: Boolean(message.deleted_at),
+      hasMedia: Boolean(message.media_path || message.audio_path || message.location_payload),
+    });
+    if (!policy.canDelete) {
+      Alert.alert("No se puede eliminar", "Solo puedes eliminar un mensaje propio ya enviado.");
+      return;
+    }
     const deletedAt = new Date().toISOString();
     const optimistic = { ...message, body: "", deleted_at: deletedAt };
     setMessages((current) => { const next = current.map((item) => item.id === message.id ? optimistic : item); setCachedConversation(otherId, next); return next; });
@@ -541,6 +566,18 @@ export default function ChatScreen() {
 
   const reactToMessage = async (message: Message, emoji: string) => {
     if (!user || !otherId) return;
+    const policy = getChatMessageActionPolicy({
+      id: message.id,
+      senderId: message.sender_id,
+      currentUserId: user.id,
+      pending: Boolean(message.pending || message.mutationStatus === "failed"),
+      deleted: Boolean(message.deleted_at),
+      hasMedia: Boolean(message.media_path || message.audio_path || message.location_payload),
+    });
+    if (!policy.canReact) {
+      Alert.alert("No se puede reaccionar", "Espera a que el mensaje termine de enviarse.");
+      return;
+    }
     const previousReactions = message.reactions ?? {};
     const currentEmoji = previousReactions[user.id];
     const nextReactions = { ...previousReactions };
@@ -557,6 +594,18 @@ export default function ChatScreen() {
   };
 
   const openMessageActions = (message: Message) => {
+    const policy = user ? getChatMessageActionPolicy({
+      id: message.id,
+      senderId: message.sender_id,
+      currentUserId: user.id,
+      pending: Boolean(message.pending || message.mutationStatus === "failed"),
+      deleted: Boolean(message.deleted_at),
+      hasMedia: Boolean(message.media_path || message.audio_path || message.location_payload),
+    }) : null;
+    if (!policy?.canReply && !policy?.canReact && !policy?.canEdit && !policy?.canDelete) {
+      Alert.alert("Mensaje pendiente", "Espera a que el mensaje termine de enviarse antes de abrir sus acciones.");
+      return;
+    }
     triggerHaptic(Haptics.ImpactFeedbackStyle.Medium);
     setActionsMessage(message);
   };
