@@ -2,7 +2,7 @@ import { ScreenContainer } from "@/components/screen-container";
 import { useAuth } from "@/hooks/use-auth";
 import { useColors } from "@/hooks/use-colors";
 import { supabase } from "@/lib/supabase";
-import { uploadUriToStorage, verifyPublicStorageUrl } from "@/lib/media-upload";
+import { compressImageForUpload, uploadUriToStorage, verifyPublicStorageUrl } from "@/lib/media-upload";
 import { useRouter } from "expo-router";
 import * as ImagePicker from "expo-image-picker";
 import * as ImageManipulator from "expo-image-manipulator";
@@ -151,6 +151,7 @@ export default function EventsScreen() {
   const loadVersionRef = useRef(0);
   const deletedPostIdsRef = useRef(new Set<string>());
   const commentForRef = useRef<string | null>(null);
+  const loadCommentsRef = useRef<(postId: string) => Promise<void>>(async () => undefined);
   const viewabilityConfig = useRef({ itemVisiblePercentThreshold: 55, minimumViewTime: 120 }).current;
   const onViewableItemsChanged = useRef(({ viewableItems }: { viewableItems: ViewToken[] }) => {
     setVisiblePostIds(new Set(viewableItems.map((item) => String(item.item?.id ?? ""))));
@@ -266,7 +267,7 @@ export default function EventsScreen() {
       .on("postgres_changes", { event: "*", schema: "public", table: "official_post_comments" }, (payload) => {
         const row = (payload.new ?? payload.old) as { post_id?: string };
         setPosts((current) => current.map((post) => post.id === row.post_id ? { ...post, commentCount: post.commentCount + (payload.eventType === "INSERT" ? 1 : payload.eventType === "DELETE" ? -1 : 0) } : post));
-        if (commentForRef.current === row.post_id) void loadComments(row.post_id);
+        if (commentForRef.current === row.post_id) void loadCommentsRef.current(row.post_id);
       })
       .subscribe();
     return () => { void supabase.removeChannel(channel); };
@@ -310,6 +311,7 @@ export default function EventsScreen() {
       setCommentsLoading(false);
     }
   }, [user]);
+  loadCommentsRef.current = loadComments;
 
   const toggleCommentReaction = async (item: CommentRow) => {
     if (!user) return;
@@ -353,10 +355,10 @@ export default function EventsScreen() {
     }
   };
 
-  const chooseImage = async () => ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images"], quality: 0.95, allowsEditing: true, aspect: [4, 3], selectionLimit: 1 });
+  const chooseImage = async () => ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images"], quality: 0.8, allowsEditing: true, aspect: [4, 3], selectionLimit: 1 });
 
   const pickAdminMedia = async () => {
-    const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images", "videos"], quality: 0.95, allowsEditing: false, selectionLimit: 1 });
+    const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images", "videos"], quality: 0.8, allowsEditing: false, selectionLimit: 1 });
     if (result.canceled || !result.assets[0] || !user) return;
     try {
       setPosting(true);
@@ -364,7 +366,8 @@ export default function EventsScreen() {
       const mime = asset.mimeType || (asset.type === "video" ? "video/mp4" : "image/jpeg");
       const extension = mime.split("/")[1] || "bin";
       const path = `${user.id}/${Date.now()}.${extension}`;
-      await uploadUriToStorage("official-feed", path, asset.uri, mime);
+      const prepared = asset.type === "video" ? { uri: asset.uri, mimeType: mime } : await compressImageForUpload(asset.uri, "feed");
+      await uploadUriToStorage("official-feed", path, prepared.uri, prepared.mimeType);
       const mediaUrl = await verifyPublicStorageUrl("official-feed", path, asset.type === "video" ? "video" : "image");
       const { error } = await supabase.from("official_posts").insert({ created_by: user.id, media_url: mediaUrl, media_type: asset.type === "video" ? "video" : "image", media_width: asset.width ?? null, media_height: asset.height ?? null, caption: postCaption.trim() || null });
       if (error) throw error;
@@ -403,7 +406,7 @@ export default function EventsScreen() {
 
   const rotateVenuePhoto = async () => {
     if (!adminVenuePhotoUri) return;
-    const rotated = await ImageManipulator.manipulateAsync(adminVenuePhotoUri, [{ rotate: 90 }], { compress: 0.95, format: ImageManipulator.SaveFormat.JPEG });
+    const rotated = await ImageManipulator.manipulateAsync(adminVenuePhotoUri, [{ rotate: 90 }], { compress: 0.78, format: ImageManipulator.SaveFormat.JPEG });
     setAdminVenuePhotoUri(rotated.uri);
     setVenuePhotoRotation((value) => (value + 90) % 360);
   };
@@ -417,7 +420,8 @@ export default function EventsScreen() {
       let photoUrl = selectedVenue.admin_photo_url;
       if (adminVenuePhotoUri) {
         const path = `${user.id}/venue-${selectedVenue.id}-${Date.now()}.jpg`;
-        await uploadUriToStorage("venue-assets", path, adminVenuePhotoUri, "image/jpeg");
+        const prepared = await compressImageForUpload(adminVenuePhotoUri, "generic");
+        await uploadUriToStorage("venue-assets", path, prepared.uri, prepared.mimeType);
         photoUrl = await verifyPublicStorageUrl("venue-assets", path, "image");
       }
       const address = adminVenueAddress.trim() || null;

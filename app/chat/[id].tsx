@@ -36,6 +36,7 @@ import {
   useAudioRecorderState,
 } from "expo-audio";
 import { resolveCachedChatAudio, resolveCachedChatMedia, uploadUriToStorage } from "@/lib/media-upload";
+import { getCachedSignedUrl } from "@/lib/signed-url-cache";
 import { useChatMedia } from "@/hooks/use-chat-media";
 import { ChatMediaViewer } from "@/components/chat-media-viewer";
 import { JuntaVideoPlayer } from "@/components/junta-video-player";
@@ -683,8 +684,8 @@ export default function ChatScreen() {
 
       const audioPath = `${user.id}/${otherId}/${clientMessageId}.m4a`;
       await uploadUriToStorage("chat-audio", audioPath, uri, "audio/mp4");
-      const { data: signedData, error: signedError } = await supabase.storage.from("chat-audio").createSignedUrl(audioPath, 60 * 60 * 24);
-      if (signedError) throw signedError;
+      const signedUrl = await getCachedSignedUrl("chat-audio", audioPath, 60 * 60 * 24);
+      if (!signedUrl) throw new Error("No se pudo preparar el audio para enviarlo.");
       const { data, error } = await supabase
         .from("direct_messages")
         .insert({
@@ -702,7 +703,7 @@ export default function ChatScreen() {
       if (data) {
         setMessages((current) => {
           const withoutOptimistic = current.filter((m) => m.id !== optimisticId);
-          const next = mergeCachedMessage(withoutOptimistic, { ...(data as Message), audio_url: signedData?.signedUrl ?? uri, pending: false });
+          const next = mergeCachedMessage(withoutOptimistic, { ...(data as Message), audio_url: signedUrl, pending: false });
           setCachedConversation(otherId, next);
           return next as Message[];
         });

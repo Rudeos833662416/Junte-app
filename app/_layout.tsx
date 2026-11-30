@@ -2,8 +2,8 @@ import "@/global.css";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Stack, useRouter, useSegments } from "expo-router";
 import { StatusBar } from "expo-status-bar";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { ActivityIndicator, AppState, Platform, Text, View } from "react-native";
+import { Component, useCallback, useEffect, useMemo, useState, type ErrorInfo, type ReactNode } from "react";
+import { ActivityIndicator, AppState, Platform, Pressable, Text, View } from "react-native";
 import { useAuth } from "@/hooks/use-auth";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import "react-native-reanimated";
@@ -43,6 +43,43 @@ const DEFAULT_WEB_FRAME: Rect = { x: 0, y: 0, width: 0, height: 0 };
 export const unstable_settings = {
   anchor: "(tabs)",
 };
+
+type StartupBoundaryState = { error: Error | null };
+
+class StartupErrorBoundary extends Component<{ children: ReactNode }, StartupBoundaryState> {
+  state: StartupBoundaryState = { error: null };
+
+  static getDerivedStateFromError(error: Error): StartupBoundaryState {
+    return { error };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error("[startup] Error al abrir Junta2:", error.message, info.componentStack);
+  }
+
+  render() {
+    if (!this.state.error) return this.props.children;
+    return (
+      <View className="flex-1 items-center justify-center gap-4 bg-background px-6">
+        <Text className="text-center text-xl font-bold text-foreground">No se pudo abrir Junta2</Text>
+        <Text className="text-center text-sm leading-5 text-muted">
+          Ocurrió un error al cargar tu sesión. Pulsa reintentar; si continúa, cierra y abre la app nuevamente.
+        </Text>
+        <Text selectable className="text-center text-xs text-muted">
+          {this.state.error.message || "Error sin mensaje"}
+        </Text>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Reintentar abrir Junta2"
+          onPress={() => this.setState({ error: null })}
+          style={{ minHeight: 48, minWidth: 160, alignItems: "center", justifyContent: "center", borderRadius: 14, backgroundColor: "#FF5A00" }}
+        >
+          <Text style={{ color: "#17130F", fontWeight: "800" }}>Reintentar</Text>
+        </Pressable>
+      </View>
+    );
+  }
+}
 
 async function prefetchNotificationChat(peerId: string, userId: string) {
   const { data, error } = await supabase
@@ -110,7 +147,9 @@ export default function RootLayout() {
       <trpc.Provider client={trpcClient} queryClient={queryClient}>
         <QueryClientProvider client={queryClient}>
           <AppRefreshProvider>
-            <AuthGate />
+            <StartupErrorBoundary>
+              <AuthGate />
+            </StartupErrorBoundary>
             <StatusBar style="auto" />
           </AppRefreshProvider>
         </QueryClientProvider>
@@ -162,14 +201,20 @@ function AuthGate() {
   useEffect(() => {
     if (!user || Platform.OS === "web") return;
     let disposed = false;
+    let registrationStarted = false;
     let responseSubscription: { remove: () => void } | null = null;
     const handledResponses = new Set<string>();
 
-    void registerPushNotifications(user.id).catch((error) => {
-      if (!disposed) console.warn("Push notifications unavailable:", error);
-    });
+    const registerPush = () => {
+      if (disposed || registrationStarted) return;
+      registrationStarted = true;
+      void registerPushNotifications(user.id).catch((error) => {
+        if (!disposed) console.warn("Push notifications unavailable:", error);
+      });
+    };
+    const registrationTimer = setTimeout(registerPush, 1500);
     const appStateSubscription = AppState.addEventListener("change", (nextState) => {
-      if (nextState === "active" && !disposed) void registerPushNotifications(user.id);
+      if (nextState === "active") registerPush();
     });
 
     void import("expo-notifications").then((Notifications) => {
@@ -275,6 +320,7 @@ function AuthGate() {
 
     return () => {
       disposed = true;
+      clearTimeout(registrationTimer);
       appStateSubscription.remove();
       responseSubscription?.remove();
     };

@@ -109,10 +109,12 @@ describe("mejoras confirmadas en la grabación", () => {
 			expect(stories).toContain("resolvedVideoCache.has(activeStory.media_url)");
 			});
 
-			it("espera la descarga de vídeo y reproduce desde el archivo local cuando está listo", () => {
-				expect(videoCache).toContain("return pending");
-				expect(videoCache).toContain("return remoteUrl;");
-			});
+				it("espera la descarga de vídeo y reproduce desde el archivo local cuando está listo", () => {
+					expect(videoCache).toContain("return pending");
+					expect(videoCache).toContain("return remoteUrl;");
+					expect(videoCache).toContain("cacheKey?: string");
+					expect(videoCache).toContain("parsed.search = \"\"");
+				});
 
 			it("comprime imágenes administrativas antes de subirlas a Storage", () => {
 				expect(collageAdmin).toContain("compressImageForUpload");

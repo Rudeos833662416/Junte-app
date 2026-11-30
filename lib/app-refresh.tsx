@@ -34,12 +34,8 @@ export function AppRefreshProvider({ children }: { children: ReactNode }) {
       appState.current = nextState;
       if (cameBackToForeground) refreshNow();
     });
-    const interval = setInterval(() => {
-      if (appState.current === "active") refreshNow();
-    }, 20_000);
     return () => {
       subscription.remove();
-      clearInterval(interval);
     };
   }, [refreshNow]);
 

@@ -40,6 +40,7 @@ export default function HomeScreen() {
   const [visibilityMenuOpen, setVisibilityMenuOpen] = useState(false);
   const [exceptPickerOpen, setExceptPickerOpen] = useState(false);
   const hasLoadedHomeOnce = useRef(false);
+  const prefetchedStoryUrlsRef = useRef(new Set<string>());
 
   useEffect(() => {
     if (!user) {
@@ -160,7 +161,8 @@ export default function HomeScreen() {
               .map((row) => row.media_url)
               .filter((url): url is string => Boolean(url)),
           ),
-        ];
+        ].filter((url) => !prefetchedStoryUrlsRef.current.has(url));
+        urls.forEach((url) => prefetchedStoryUrlsRef.current.add(url));
         void Promise.all(urls.map((url) => RNImage.prefetch(url).catch(() => false)));
       });
     return () => {

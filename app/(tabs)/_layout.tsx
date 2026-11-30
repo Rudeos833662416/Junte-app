@@ -1,9 +1,8 @@
-import { Tabs } from "expo-router";
+import { Tabs, usePathname, useRouter } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Dimensions, Modal, PanResponder, Platform, Pressable, Text, View } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Location from "expo-location";
-import { usePathname, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { HapticTab } from "@/components/haptic-tab";
@@ -17,8 +16,6 @@ function UnreadBadge() {
   const { user } = useAuth({ autoFetch: true });
   const { revision } = useAppRefresh();
   const [hasUnread, setHasUnread] = useState(false);
-
-  const channelRef = useRef<ReturnType<typeof supabase.channel> | null>(null);
 
   const checkUnread = useCallback(async (userId: string, disposedRef: { current: boolean }) => {
     const { count } = await supabase
@@ -37,8 +34,9 @@ function UnreadBadge() {
 
     void checkUnread(userId, disposed);
 
-    const channel = supabase.channel(`badge-${userId}`);
-    channelRef.current = channel;
+    // Tab icons can be mounted more than once while Expo Router reconciles the tab bar.
+    // A unique topic prevents a still-closing previous channel from being reused.
+    const channel = supabase.channel(`badge-${userId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
     channel.on(
       "postgres_changes",
       { event: "*", schema: "public", table: "activities", filter: `recipient_id=eq.${userId}` },
@@ -52,7 +50,6 @@ function UnreadBadge() {
 
     return () => {
       disposed.current = true;
-      if (channelRef.current === channel) channelRef.current = null;
       void supabase.removeChannel(channel);
     };
   }, [checkUnread, user?.id]);
