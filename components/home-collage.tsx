@@ -101,6 +101,8 @@ export function HomeCollage() {
   const incomingReadyKeyRef = useRef<string | null>(null);
   const incomingExpectedKeyRef = useRef<string | null>(null);
   const generationRef = useRef(0);
+  const collageRequestIdRef = useRef(0);
+  const collageRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const groups = useMemo(() => groupsOfFour(settings.shuffle_enabled ? [...images].sort((a, b) => a.id.localeCompare(b.id)) : images), [images, settings.shuffle_enabled]);
   const gap = Math.max(4, Math.round(width * 0.012));
   const readMode = previewEnabled && isAdmin ? false : true;
@@ -115,12 +117,14 @@ export function HomeCollage() {
   }, []);
 
   const load = useCallback(async () => {
+    const requestId = ++collageRequestIdRef.current;
     const cacheKey = `junta2:home-collage:v1:${selectedTheme}:${readMode ? "published" : "preview"}`;
     const cachedPromise = AsyncStorage.getItem(cacheKey);
     const [{ data: imageData, error: imageError }, { data: settingsData, error: settingsError }] = await Promise.all([
       imagesTable().select("id, image_url, alt_text, sort_order, theme, is_published").eq("theme", selectedTheme).eq("is_published", readMode).eq("is_active", true).order("sort_order", { ascending: true }).order("created_at", { ascending: true }),
       settingsTable().select("image_opacity, brightness, contrast, overlay_color, overlay_opacity, fade_duration_ms, hold_duration_ms, transition_type, shuffle_enabled, autoplay_enabled").eq("theme", selectedTheme).eq("is_published", readMode).maybeSingle(),
     ]);
+    if (requestId !== collageRequestIdRef.current) return;
     try {
       const raw = await cachedPromise;
       if (raw && imageError) {
@@ -136,6 +140,14 @@ export function HomeCollage() {
     }
     setLoading(false);
   }, [readMode, selectedTheme]);
+
+  const scheduleCollageRefresh = useCallback(() => {
+    if (collageRefreshTimerRef.current) clearTimeout(collageRefreshTimerRef.current);
+    collageRefreshTimerRef.current = setTimeout(() => {
+      collageRefreshTimerRef.current = null;
+      void load();
+    }, 250);
+  }, [load]);
 
   useEffect(() => {
     setImages([]);
@@ -158,11 +170,18 @@ export function HomeCollage() {
   useEffect(() => {
     void load();
     const channel = supabase.channel(`home-collage-live-${selectedTheme}`)
-      .on("postgres_changes", { event: "*", schema: "public", table: "home_collage_images", filter: `theme=eq.${selectedTheme}` }, () => void load())
-      .on("postgres_changes", { event: "*", schema: "public", table: "home_collage_settings", filter: `theme=eq.${selectedTheme}` }, () => void load())
+      .on("postgres_changes", { event: "*", schema: "public", table: "home_collage_images", filter: `theme=eq.${selectedTheme}` }, scheduleCollageRefresh)
+      .on("postgres_changes", { event: "*", schema: "public", table: "home_collage_settings", filter: `theme=eq.${selectedTheme}` }, scheduleCollageRefresh)
       .subscribe();
-    return () => { generationRef.current += 1; transition.stopAnimation(); void supabase.removeChannel(channel); };
-  }, [load, selectedTheme, transition]);
+    return () => {
+      generationRef.current += 1;
+      collageRequestIdRef.current += 1;
+      if (collageRefreshTimerRef.current) clearTimeout(collageRefreshTimerRef.current);
+      collageRefreshTimerRef.current = null;
+      transition.stopAnimation();
+      void supabase.removeChannel(channel);
+    };
+  }, [load, scheduleCollageRefresh, selectedTheme, transition]);
 
   useEffect(() => {
     setActiveGroup((current) => groups.length ? Math.min(current, groups.length - 1) : 0);
