@@ -6,7 +6,7 @@ import { useAppRefresh } from "@/lib/app-refresh";
 import { supabase } from "@/lib/supabase";
 import { Image as ExpoImage } from "expo-image";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Alert, FlatList, Platform, Pressable, RefreshControl, Text, View } from "react-native";
+import { Alert, FlatList, Platform, Pressable, RefreshControl, Text, View } from "react-native";
 import { Swipeable } from "react-native-gesture-handler";
 import * as Haptics from "expo-haptics";
 
@@ -64,7 +64,7 @@ function activityIcon(type: ActivityType): { name: string; tone: "primary" | "su
 export default function ActivityScreen() {
   const colors = useColors();
   const { user } = useAuth({ autoFetch: true });
-  const { revision, refreshNow } = useAppRefresh();
+  const { refreshNow } = useAppRefresh();
   const [activities, setActivities] = useState<ActivityItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const hasLoadedActivitiesOnce = useRef(false);
@@ -151,7 +151,7 @@ export default function ActivityScreen() {
       if (timer) clearTimeout(timer);
       void supabase.removeChannel(channel);
     };
-  }, [loadActivities, revision, user]);
+  }, [loadActivities, user]);
 
   const handleRefresh = useCallback(async () => { setIsRefreshing(true); try { await loadActivities(); } finally { setIsRefreshing(false); } }, [loadActivities]);
 

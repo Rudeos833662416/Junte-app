@@ -5,7 +5,6 @@ import * as Location from "expo-location";
 import { ScreenContainer } from "@/components/screen-container";
 import { useColors } from "@/hooks/use-colors";
 import { useAuth } from "@/hooks/use-auth";
-import { useAppRefresh } from "@/lib/app-refresh";
 import { supabase } from "@/lib/supabase";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { IconSymbol } from "@/components/ui/icon-symbol";
@@ -49,7 +48,6 @@ export default function FriendsScreen() {
   const colors = useColors();
   const { user } = useAuth({ autoFetch: true });
   const { subTab: routeSubTab, userId: routeStoryUserId, storyId: routeStoryId } = useLocalSearchParams<{ subTab?: string; userId?: string; storyId?: string }>();
-  const { revision } = useAppRefresh();
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [friends, setFriends] = useState<Friend[]>([]);
@@ -72,10 +70,16 @@ export default function FriendsScreen() {
   const tabIndex = ["friends", "requests", "chat", "stories"].indexOf(activeSubTab);
   useEffect(() => {
     tabMotion.setValue(0.96);
-    Animated.parallel([
+    const animation = Animated.parallel([
       Animated.spring(tabMotion, { toValue: 1, useNativeDriver: true, speed: 20, bounciness: 4 }),
       Animated.spring(tabIndicator, { toValue: tabIndex, useNativeDriver: true, speed: 24, bounciness: 5 }),
-    ]).start();
+    ]);
+    animation.start();
+    return () => {
+      animation.stop();
+      tabMotion.stopAnimation();
+      tabIndicator.stopAnimation();
+    };
   }, [activeSubTab, tabIndex, tabIndicator, tabMotion]);
   const [publicSearchResults, setPublicSearchResults] = useState<PublicSearchProfile[]>([]);
   const [isSearchingPublic, setIsSearchingPublic] = useState(false);
@@ -290,7 +294,7 @@ export default function FriendsScreen() {
       if (timer) clearTimeout(timer);
       void supabase.removeChannel(channel);
     };
-  }, [fetchFriends, fetchPendingRequests, revision, user?.id]);
+  }, [fetchFriends, fetchPendingRequests, user?.id]);
 
   const filteredFriends = useMemo(
     () => friends.filter((friend) => friend.name.toLowerCase().includes(searchQuery.toLowerCase())),
