@@ -134,6 +134,8 @@ export default function ChatScreen() {
   const [otherName, setOtherName] = useState(initialName || "Chat");
   const [otherAvatar, setOtherAvatar] = useState<string | null>(initialAvatar || null);
   const [loading, setLoading] = useState(() => !otherId || getCachedConversation(otherId).length === 0);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [hasMoreMessages, setHasMoreMessages] = useState(true);
   const [sending, setSending] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [isOtherTyping, setIsOtherTyping] = useState(false);
@@ -278,6 +280,7 @@ export default function ChatScreen() {
         .order("created_at", { ascending: false })
         .limit(100);
       if (error) throw error;
+      setHasMoreMessages((data ?? []).length >= 100);
       const confirmed = await Promise.all((data ?? []).map(async (row) => withSignedMediaUrl(await withSignedAudioUrl(row as Message))));
       const withReplies = confirmed.map((msg) => {
         if (!msg.reply_to_message_id) return msg;
@@ -302,6 +305,35 @@ export default function ChatScreen() {
       setLoading(false);
     }
   }, [initialAvatar, initialName, markAsRead, otherId, user]);
+
+  const loadOlderMessages = useCallback(async () => {
+    if (!user || !otherId || loadingOlder || !hasMoreMessages || messages.length === 0) return;
+    const oldestCreatedAt = messages[messages.length - 1]?.created_at;
+    if (!oldestCreatedAt) return;
+    setLoadingOlder(true);
+    try {
+      const { data, error } = await supabase
+        .from("direct_messages")
+        .select("id, sender_id, recipient_id, body, created_at, read_at, client_message_id, story_id, kind, audio_path, media_path, media_type, duration_ms, reply_to_message_id, edited_at, deleted_at, reactions, location_payload, trim_start_ms, trim_end_ms, is_muted, overlay_text")
+        .or(`and(sender_id.eq.${user.id},recipient_id.eq.${otherId}),and(sender_id.eq.${otherId},recipient_id.eq.${user.id})`)
+        .lt("created_at", oldestCreatedAt)
+        .order("created_at", { ascending: false })
+        .limit(100);
+      if (error) throw error;
+      setHasMoreMessages((data ?? []).length >= 100);
+      const older = await Promise.all((data ?? []).map(async (row) => withSignedMediaUrl(await withSignedAudioUrl(row as Message))));
+      if (older.length === 0) return;
+      setMessages((current) => {
+        const next = older.reduce((acc, message) => mergeCachedMessage(acc, { ...message, pending: false }) as Message[], current);
+        setCachedConversation(otherId, next);
+        return next;
+      });
+    } catch (error) {
+      console.warn("Older chat messages load failed:", error);
+    } finally {
+      setLoadingOlder(false);
+    }
+  }, [hasMoreMessages, loadingOlder, messages, otherId, user]);
 
   useEffect(() => {
     if (user?.id) void hydrateChatStore(user.id);
@@ -969,12 +1001,15 @@ export default function ChatScreen() {
               ref={listRef}
               data={messages}
               inverted
+              onEndReached={loadOlderMessages}
+              onEndReachedThreshold={0.2}
               onScroll={(event) => setShowScrollToBottom(event.nativeEvent.contentOffset.y > 180)}
               scrollEventThrottle={16}
               removeClippedSubviews={false}
               keyExtractor={(item) => item.id}
               keyboardShouldPersistTaps="handled"
               contentContainerStyle={{ paddingHorizontal: 2, paddingTop: 12, flexGrow: 1 }}
+              ListFooterComponent={loadingOlder ? <ActivityIndicator color={colors.primary} style={{ paddingVertical: 12 }} /> : null}
               ListEmptyComponent={<View className="flex-1 items-center justify-center py-16"><Text className="text-sm text-muted">Escribe el primer mensaje</Text></View>}
               renderItem={({ item, index }) => {
                 const mine = item.sender_id === user?.id;
