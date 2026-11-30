@@ -11,6 +11,7 @@ import {
   formatDate,
 } from "@/lib/events-shared";
 import { publishOfficialPost } from "@/lib/events-admin";
+import { isValidUuid, resolveParentCommentId } from "@/lib/comment-replies";
 import { normalizeVenueUrl, normalizeWhatsAppUrl } from "@/lib/venue-contacts";
 import { reportError } from "@/lib/report";
 import { supabase } from "@/lib/supabase";
@@ -153,10 +154,14 @@ export function EventsScreen() {
   const venueCarouselPaused = useRef(false);
   const commentsListRef = useRef<FlatList<CommentRow>>(null);
   const postsListRef = useRef<FlatList<OfficialPost>>(null);
+  const commentsRef = useRef<CommentRow[]>([]);
+  const optimisticCommentIdsRef = useRef(new Map<string, string>());
   const mediaTapAtRef = useRef<number | null>(null);
   const pendingPostDeltasRef = useRef(new Map<string, { likes: number; comments: number }>());
   const postDeltaTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const commentRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  commentsRef.current = comments;
 
 
   useFocusEffect(
@@ -453,8 +458,31 @@ export function EventsScreen() {
         schedulePostCountDelta(row.post_id, "likes", payload.eventType === "DELETE" ? -1 : 1);
       })
       .on("postgres_changes", { event: "*", schema: "public", table: "official_post_comments" }, (payload) => {
-        const row = (payload.new ?? payload.old) as { post_id?: string; user_id?: string };
+        const row = (payload.new ?? payload.old) as {
+          id?: string;
+          post_id?: string;
+          user_id?: string;
+          body?: string;
+          created_at?: string;
+          parent_comment_id?: string | null;
+        };
         if (!row.post_id) return;
+        if (payload.eventType === "INSERT" && row.id && row.user_id === user?.id) {
+          const serverId = row.id;
+          const optimistic = [...optimisticCommentIdsRef.current.entries()].find(([, mappedId]) => mappedId === serverId);
+          const pendingTempId = optimistic?.[0] ?? commentsRef.current.find((item) =>
+            item.id.startsWith("temp-") && item.user_id === row.user_id && item.body === row.body,
+          )?.id;
+          if (pendingTempId) {
+            const tempId = pendingTempId;
+            optimisticCommentIdsRef.current.set(tempId, serverId);
+            setComments((current) =>
+              current
+                .map((item) => item.id === tempId ? { ...item, id: serverId, parent_comment_id: row.parent_comment_id ?? item.parent_comment_id } : item)
+                .filter((item, index, all) => all.findIndex((candidate) => candidate.id === item.id) === index),
+            );
+          }
+        }
         if (payload.eventType === "INSERT" && row.user_id !== user?.id) schedulePostCountDelta(row.post_id, "comments", 1);
         if (payload.eventType === "DELETE") schedulePostCountDelta(row.post_id, "comments", -1);
         scheduleCommentRefresh(row.post_id);
@@ -521,6 +549,10 @@ export function EventsScreen() {
 
   const toggleCommentReaction = async (item: CommentRow) => {
     if (!user || !commentFor) return;
+    if (!isValidUuid(item.id)) {
+      Alert.alert("Espera un momento", "Este comentario todavía se está publicando.");
+      return;
+    }
     const next = !item.reacted;
     setComments((current) =>
       current.map((c) =>
@@ -579,6 +611,11 @@ export function EventsScreen() {
   const sendComment = async () => {
     if (!user || !commentFor || !comment.trim()) return;
     const body = comment.trim();
+    const parentResult = resolveParentCommentId(replyTo?.id, optimisticCommentIdsRef.current);
+    if (!parentResult.ok) {
+      Alert.alert("Espera un momento", "Espera a que se publique el comentario antes de responderle.");
+      return;
+    }
     setComment("");
     Keyboard.dismiss();
 
@@ -602,7 +639,7 @@ export function EventsScreen() {
           current.map((c) => (c.id === editingComment.id ? { ...c, body: prevBody } : c)),
         );
         setComment(body);
-        Alert.alert("No se pudo editar", error.message);
+        Alert.alert("No se pudo editar", "No se pudo editar el comentario. Inténtalo nuevamente.");
         return;
       }
       return;
@@ -616,7 +653,7 @@ export function EventsScreen() {
       user_id: user.id,
       name: "Tú",
       avatar_url: null,
-      parent_comment_id: replyTo?.id ?? null,
+      parent_comment_id: parentResult.parentCommentId,
       reactionCount: 0,
       reacted: false,
     };
@@ -627,7 +664,6 @@ export function EventsScreen() {
         post.id === commentFor ? { ...post, commentCount: post.commentCount + 1 } : post,
       ),
     );
-    const parentId = replyTo?.id;
     setReplyTo(null);
     requestAnimationFrame(() => {
       commentsListRef.current?.scrollToEnd({ animated: true });
@@ -638,8 +674,12 @@ export function EventsScreen() {
       user_id: user.id,
       body,
     };
-    if (parentId) payload.parent_comment_id = parentId;
-    const { error } = await supabase.from("official_post_comments").insert(payload);
+    if (parentResult.parentCommentId) payload.parent_comment_id = parentResult.parentCommentId;
+    const { data: inserted, error } = await supabase
+      .from("official_post_comments")
+      .insert(payload)
+      .select("id")
+      .single();
     if (error) {
       setComments((current) => current.filter((c) => c.id !== tempId));
       setPosts((current) =>
@@ -650,14 +690,27 @@ export function EventsScreen() {
         ),
       );
       setComment(body);
-      Alert.alert("No se pudo comentar", error.message);
+      Alert.alert("No se pudo enviar", "No se pudo enviar el comentario. Inténtalo nuevamente.");
       return;
+    }
+    const serverId = (inserted as { id?: unknown } | null)?.id;
+    if (isValidUuid(serverId)) {
+      optimisticCommentIdsRef.current.set(tempId, serverId);
+      setComments((current) =>
+        current
+          .map((item) => item.id === tempId ? { ...item, id: serverId } : item)
+          .filter((item, index, all) => all.findIndex((candidate) => candidate.id === item.id) === index),
+      );
     }
     scheduleCommentRefresh(commentFor);
   };
 
   const deleteComment = (item: CommentRow) => {
     if (!user || !commentFor) return;
+    if (!isValidUuid(item.id)) {
+      Alert.alert("Espera un momento", "Este comentario todavía se está publicando.");
+      return;
+    }
     const isOwner = item.user_id === user.id;
     if (!isOwner && !isAdmin) return;
     Alert.alert("Borrar comentario", "¿Eliminar este comentario?", [
@@ -669,7 +722,7 @@ export function EventsScreen() {
           setComments((current) => current.filter((c) => c.id !== item.id));
           const { error } = await supabase.from("official_post_comments").delete().eq("id", item.id);
           if (error) {
-            Alert.alert("Error", error.message);
+            Alert.alert("No se pudo borrar", "No se pudo borrar el comentario. Inténtalo nuevamente.");
             void loadComments(commentFor, { silent: true });
             return;
           }
@@ -1105,8 +1158,25 @@ export function EventsScreen() {
                             />
                             <Text style={{ color: colors.muted, fontSize: 12 }}>{item.reactionCount}</Text>
                           </Pressable>
-                          <Pressable onPress={() => setReplyTo(item)}>
-                            <Text style={{ color: colors.primary, fontSize: 12, fontWeight: "600" }}>Responder</Text>
+                          <Pressable
+                            onPress={() => {
+                              if (!isValidUuid(item.id)) {
+                                Alert.alert("Espera un momento", "Espera a que se publique el comentario antes de responderle.");
+                                return;
+                              }
+                              setReplyTo(item);
+                            }}
+                          >
+                            <Text
+                              style={{
+                                color: colors.primary,
+                                fontSize: 12,
+                                fontWeight: "600",
+                                opacity: isValidUuid(item.id) ? 1 : 0.55,
+                              }}
+                            >
+                              Responder
+                            </Text>
                           </Pressable>
                           {showEdit ? (
                             <Pressable
