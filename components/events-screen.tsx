@@ -154,6 +154,9 @@ export function EventsScreen() {
   const commentsListRef = useRef<FlatList<CommentRow>>(null);
   const postsListRef = useRef<FlatList<OfficialPost>>(null);
   const mediaTapAtRef = useRef<number | null>(null);
+  const pendingPostDeltasRef = useRef(new Map<string, { likes: number; comments: number }>());
+  const postDeltaTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const commentRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
 
   useFocusEffect(
@@ -358,6 +361,41 @@ export function EventsScreen() {
     [user, venueId],
   );
 
+  const schedulePostCountDelta = useCallback((postId: string, kind: "likes" | "comments", delta: number) => {
+    const current = pendingPostDeltasRef.current.get(postId) ?? { likes: 0, comments: 0 };
+    pendingPostDeltasRef.current.set(postId, { ...current, [kind]: current[kind] + delta });
+    if (postDeltaTimerRef.current) clearTimeout(postDeltaTimerRef.current);
+    postDeltaTimerRef.current = setTimeout(() => {
+      const deltas = new Map(pendingPostDeltasRef.current);
+      pendingPostDeltasRef.current.clear();
+      postDeltaTimerRef.current = null;
+      setPosts((current) => current.map((post) => {
+        const deltaForPost = deltas.get(post.id);
+        if (!deltaForPost?.likes && !deltaForPost?.comments) return post;
+        return {
+          ...post,
+          likeCount: Math.max(0, post.likeCount + deltaForPost.likes),
+          commentCount: Math.max(0, post.commentCount + deltaForPost.comments),
+        };
+      }));
+    }, 120);
+  }, []);
+
+  const scheduleCommentRefresh = useCallback((postId: string) => {
+    if (commentFor !== postId) return;
+    if (commentRefreshTimerRef.current) clearTimeout(commentRefreshTimerRef.current);
+    commentRefreshTimerRef.current = setTimeout(() => {
+      commentRefreshTimerRef.current = null;
+      void loadComments(postId, { silent: true });
+    }, 180);
+  }, [commentFor, loadComments]);
+
+  useEffect(() => () => {
+    if (postDeltaTimerRef.current) clearTimeout(postDeltaTimerRef.current);
+    if (commentRefreshTimerRef.current) clearTimeout(commentRefreshTimerRef.current);
+    pendingPostDeltasRef.current.clear();
+  }, []);
+
   useEffect(() => {
     void loadData();
   }, [loadData]);
@@ -409,13 +447,17 @@ export function EventsScreen() {
         }
         void loadData({ silent: true });
       })
-      .on("postgres_changes", { event: "*", schema: "public", table: "official_post_likes" }, () => {
-        void loadData({ silent: true });
+      .on("postgres_changes", { event: "*", schema: "public", table: "official_post_likes" }, (payload) => {
+        const row = (payload.new ?? payload.old) as { post_id?: string; user_id?: string };
+        if (!row.post_id || row.user_id === user?.id || payload.eventType === "UPDATE") return;
+        schedulePostCountDelta(row.post_id, "likes", payload.eventType === "DELETE" ? -1 : 1);
       })
       .on("postgres_changes", { event: "*", schema: "public", table: "official_post_comments" }, (payload) => {
-        const row = (payload.new ?? payload.old) as { post_id?: string };
-        if (row.post_id && commentFor === row.post_id) void loadComments(row.post_id, { silent: true });
-        void loadData({ silent: true });
+        const row = (payload.new ?? payload.old) as { post_id?: string; user_id?: string };
+        if (!row.post_id) return;
+        if (payload.eventType === "INSERT" && row.user_id !== user?.id) schedulePostCountDelta(row.post_id, "comments", 1);
+        if (payload.eventType === "DELETE") schedulePostCountDelta(row.post_id, "comments", -1);
+        scheduleCommentRefresh(row.post_id);
       })
       .on("postgres_changes", { event: "UPDATE", schema: "public", table: "profiles" }, () => {
         void loadData({ silent: true });
@@ -427,7 +469,7 @@ export function EventsScreen() {
     return () => {
       void supabase.removeChannel(channel);
     };
-  }, [user, loadData, loadComments, commentFor]);
+  }, [user, loadData, loadComments, commentFor, scheduleCommentRefresh, schedulePostCountDelta]);
 
   const openVenueOnMap = (venue: { id?: number; name: string; latitude: number | null; longitude: number | null }) => {
     const params: Record<string, string> = {};
@@ -611,7 +653,7 @@ export function EventsScreen() {
       Alert.alert("No se pudo comentar", error.message);
       return;
     }
-    void loadComments(commentFor, { silent: true });
+    scheduleCommentRefresh(commentFor);
   };
 
   const deleteComment = (item: CommentRow) => {
