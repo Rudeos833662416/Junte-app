@@ -605,7 +605,7 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
   };
 
   const publishFromVideoEditor = async (result: StoryVideoEditorResult) => {
-    if (!user || !videoEditor) return;
+    if (!user || !videoEditor || isUploading) return;
     const media = {
       uri: videoEditor.uri,
       mimeType: "video/mp4" as const,
@@ -648,9 +648,9 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
         isMuted: result.isMuted,
         overlayText: result.overlayText,
       });
-    } catch (err) {
+    } catch {
       setOptimisticStories((p) => p.filter((s) => s.id !== tempStory.id));
-      Alert.alert("No se pudo publicar", err instanceof Error ? err.message : "Inténtalo de nuevo.");
+      Alert.alert("No se pudo publicar", "No se pudo publicar el Estado. Inténtalo nuevamente.");
     }
   };
 
@@ -686,12 +686,12 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
     setPrivacy("all_friends");
     try {
       await enqueue({ userId: user.id, uri: media.uri, mimeType: media.mimeType, type: media.type, caption: tempStory.caption ?? "", privacy: selectedPrivacy, trimStart: media.type === "video" ? trimRange.start : 0, trimEnd: media.type === "video" ? trimRange.end : null });
-    } catch (err) {
+    } catch {
       setOptimisticStories((previous) => previous.filter((item) => item.id !== tempStory.id));
       setGroupedStories((previous) => previous
         .map((group) => group.isSelf ? { ...group, stories: group.stories.filter((story) => story.id !== tempStory.id) } : group)
         .filter((group) => !group.isSelf || group.stories.length > 0));
-      Alert.alert("No se pudo publicar", err instanceof Error ? err.message : "Inténtalo de nuevo.");
+      Alert.alert("No se pudo publicar", "No se pudo publicar el Estado. Inténtalo nuevamente.");
     }
   };
 
@@ -717,8 +717,8 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
       setShowTextCreator(false);
       setPrivacy("all_friends");
       await fetchStories();
-    } catch (err) {
-      Alert.alert("No se pudo publicar", err instanceof Error ? err.message : "Inténtalo de nuevo.");
+    } catch {
+      Alert.alert("No se pudo publicar", "No se pudo publicar el Estado. Inténtalo nuevamente.");
     } finally {
       setIsPublishingText(false);
     }

@@ -320,6 +320,24 @@ export default function FriendsScreen() {
   }, [searchPublicProfiles]);
 
   const friendsInBars = friends.filter((friend) => friend.status === "in_bar").length;
+  const sectionHeading = activeSubTab === "requests"
+    ? "Solicitudes"
+    : activeSubTab === "chat"
+      ? "Chat"
+      : activeSubTab === "stories"
+        ? "Estados"
+        : "Amigos";
+  const sectionSubtitle = activeSubTab === "requests"
+    ? pendingRequests.length > 0 ? `${pendingRequests.length} solicitudes pendientes` : "No tienes solicitudes pendientes"
+    : activeSubTab === "chat"
+      ? "Tus conversaciones recientes"
+      : activeSubTab === "stories"
+        ? "Actualizaciones recientes de tus amigos"
+        : isLoading
+          ? "Cargando tus conexiones…"
+          : friendsInBars > 0
+            ? `${friendsInBars} amigos en bares`
+            : "Conecta con personas cerca de ti";
 
   const handleRefresh = useCallback(async () => {
     setIsRefreshing(true);
@@ -452,10 +470,8 @@ export default function FriendsScreen() {
       >
         <View className="flex-1">
           <View className="mb-6">
-            <Text className="mb-2 text-3xl font-bold text-foreground">Amigos</Text>
-            <Text className="text-sm text-muted">
-              {friendsInBars > 0 ? `${friendsInBars} amigos en bares` : "Todavía no tienes amigos en bares"}
-            </Text>
+            <Text className="mb-2 text-3xl font-bold text-foreground">{sectionHeading}</Text>
+            <Text className="text-sm text-muted">{sectionSubtitle}</Text>
           </View>
 
           {/* Contratos UX: accessibilityLabel="Abrir chat", accessibilityLabel="Abrir Estados", friendsSection === "friends" */}

@@ -36,6 +36,9 @@ import { StoryUploadQueueProvider } from "@/lib/story-upload-queue";
 import { notificationResponseKey, routeForNotification } from "@/lib/notification-routing";
 import { setCachedConversation, type CachedChatMessage } from "@/lib/chat-store";
 import { supabase } from "@/lib/supabase";
+import * as SplashScreen from "expo-splash-screen";
+
+void SplashScreen.preventAutoHideAsync().catch(() => undefined);
 
 const DEFAULT_WEB_INSETS: EdgeInsets = { top: 0, right: 0, bottom: 0, left: 0 };
 const DEFAULT_WEB_FRAME: Rect = { x: 0, y: 0, width: 0, height: 0 };
@@ -55,6 +58,7 @@ class StartupErrorBoundary extends Component<{ children: ReactNode }, StartupBou
 
   componentDidCatch(error: Error, info: ErrorInfo) {
     console.error("[startup] Error al abrir Junta2:", error.message, info.componentStack);
+    void SplashScreen.hideAsync().catch(() => undefined);
   }
 
   render() {
@@ -186,6 +190,13 @@ function AuthGate() {
   const segments = useSegments();
   const firstSegment = segments[0] as string | undefined;
   const isAuthRoute = firstSegment === "login" || firstSegment === "oauth" || firstSegment === "auth";
+
+  useEffect(() => {
+    if (loading) return;
+    const fallback = setTimeout(() => void SplashScreen.hideAsync().catch(() => undefined), 4000);
+    void SplashScreen.hideAsync().catch(() => undefined);
+    return () => clearTimeout(fallback);
+  }, [loading]);
 
   useEffect(() => {
     if (loading) return;
@@ -327,6 +338,7 @@ function AuthGate() {
   }, [router, user]);
 
   if (loading) {
+    if (Platform.OS !== "web") return null;
     return (
       <View className="flex-1 items-center justify-center gap-3 bg-background">
         <ActivityIndicator size="large" />
