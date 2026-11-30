@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { ActivityIndicator, FlatList, Pressable, Text, View } from "react-native";
 import { Image } from "expo-image";
 import { router, useFocusEffect } from "expo-router";
@@ -7,6 +7,8 @@ import { useAuth } from "@/hooks/use-auth";
 import { useColors } from "@/hooks/use-colors";
 import { supabase } from "@/lib/supabase";
 import { getCachedInbox, getDraft, hydrateChatStore, setCachedInbox, type CachedConversation } from "@/lib/chat-store";
+import { createRealtimeDeduper, createRealtimeManager } from "@/lib/realtime-manager";
+import { upsertInboxConversation, type InboxMessage } from "@/lib/chat-inbox";
 
 type MessageRow = {
   id: string;
@@ -101,6 +103,35 @@ export default function MessagesInboxScreen({ embedded = false }: { embedded?: b
       return () => { cancelled = true; };
     }, [load, user?.id]),
   );
+
+  useEffect(() => {
+    if (!user) return;
+    const manager = createRealtimeManager(`messages-inbox:${user.id}`);
+    const handleMessage = createRealtimeDeduper<InboxMessage>((message) => {
+      void (async () => {
+        const current = getCachedInbox();
+        const otherId = message.sender_id === user.id ? message.recipient_id : message.sender_id;
+        const existing = current.find((item) => item.otherId === otherId);
+        let profile: { name?: string | null; avatarUrl?: string | null } | undefined;
+        if (!existing) {
+          const { data } = await supabase.from("public_profiles").select("name, avatar_url").eq("id", otherId).maybeSingle();
+          profile = { name: data?.name, avatarUrl: data?.avatar_url };
+        }
+        const next = upsertInboxConversation(current, message, user.id, profile);
+        setCachedInbox(next);
+        setItems(next);
+      })();
+    }, (message) => `message:${message.id}`);
+    const onPayload = (payload: { new?: Record<string, unknown> }) => {
+      const row = payload.new as InboxMessage | undefined;
+      if (row?.id) handleMessage(row);
+    };
+
+    manager.onPostgresChanges({ event: "INSERT", schema: "public", table: "direct_messages", filter: `recipient_id=eq.${user.id}` }, onPayload);
+    manager.onPostgresChanges({ event: "INSERT", schema: "public", table: "direct_messages", filter: `sender_id=eq.${user.id}` }, onPayload);
+    void manager.subscribe();
+    return () => { void manager.unsubscribe(); };
+  }, [user]);
 
   const empty = useMemo(
     () => (
