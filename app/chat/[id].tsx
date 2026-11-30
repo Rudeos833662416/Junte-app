@@ -318,7 +318,11 @@ export default function ChatScreen() {
   useEffect(() => {
     if (!user || !otherId) return;
     const channel = supabase.channel(`direct-messages-${user.id}-${otherId}`);
+    const isCurrentChatRow = (row: Message) =>
+      (row.sender_id === user.id && row.recipient_id === otherId) ||
+      (row.sender_id === otherId && row.recipient_id === user.id);
     const upsertRow = async (row: Message) => {
+      if (!isCurrentChatRow(row)) return;
       const hydrated = await withSignedMediaUrl(await withSignedAudioUrl(row));
       setMessages((current) => {
         const next = mergeCachedMessage(current, { ...hydrated, pending: false });
