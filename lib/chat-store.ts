@@ -11,6 +11,7 @@ export type CachedChatMessage = {
   read_at: string | null;
   client_message_id?: string | null;
   pending?: boolean;
+  mutationStatus?: "failed";
   story_id?: number | null;
   kind?: ChatMessageKind | string;
   audio_path?: string | null;

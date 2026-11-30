@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Animated,
   ActivityIndicator,
@@ -21,6 +21,7 @@ import { supabase } from "@/lib/supabase";
 import { Image } from "expo-image";
 import { setActiveChatId } from "@/lib/push-notifications";
 import { friendlyChatError } from "@/lib/chat-errors";
+import { MutationQueue } from "@/lib/mutation-queue";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { MaterialIcons } from "@expo/vector-icons";
 import * as Clipboard from "expo-clipboard";
@@ -67,6 +68,7 @@ type Message = {
   read_at: string | null;
   client_message_id?: string | null;
   pending?: boolean;
+  mutationStatus?: "failed";
   story_id?: number | null;
   kind?: string;
   audio_path?: string | null;
@@ -122,6 +124,10 @@ export default function ChatScreen() {
   const otherId = Array.isArray(otherIdParam) ? otherIdParam[0] : otherIdParam;
   const initialName = Array.isArray(routeName) ? routeName[0] : routeName;
   const initialAvatar = Array.isArray(routeAvatar) ? routeAvatar[0] : routeAvatar;
+  const textMutationQueue = useMemo(
+    () => user?.id && otherId ? new MutationQueue<{ body: string; replyToMessageId: string | null }>({ userId: user.id, entity: `chat:${otherId}` }) : null,
+    [otherId, user?.id],
+  );
   const insets = useSafeAreaInsets();
   const [messages, setMessages] = useState<Message[]>(() => (otherId ? (getCachedConversation(otherId) as Message[]) : []));
   const [draft, setDraftState] = useState(() => (otherId ? getDraft(otherId) : ""));
@@ -181,6 +187,10 @@ export default function ChatScreen() {
   const recorderState = useAudioRecorderState(recorder, 250);
   const audioPlayer = useAudioPlayer();
   const audioPlayerStatus = useAudioPlayerStatus(audioPlayer);
+
+  useEffect(() => {
+    void textMutationQueue?.hydrate();
+  }, [textMutationQueue]);
 
   const warmupRecorder = useCallback(async () => {
     try {
@@ -812,6 +822,45 @@ export default function ChatScreen() {
     }
   };
 
+  const retryTextMessage = async (message: Message) => {
+    if (!user || !otherId || !message.client_message_id || !textMutationQueue || message.sender_id !== user.id) return;
+    const clientMessageId = message.client_message_id;
+    await textMutationQueue.retry(clientMessageId);
+    setMessages((current) => {
+      const next = current.map((item) => item.client_message_id === clientMessageId ? { ...item, pending: true, mutationStatus: undefined } : item);
+      setCachedConversation(otherId, next);
+      return next;
+    });
+    const { data, error } = await supabase
+      .from("direct_messages")
+      .insert({
+        sender_id: user.id,
+        recipient_id: otherId,
+        body: message.body,
+        client_message_id: clientMessageId,
+        reply_to_message_id: message.reply_to_message_id && !String(message.reply_to_message_id).startsWith("local-") ? message.reply_to_message_id : null,
+      })
+      .select("id, sender_id, recipient_id, body, created_at, read_at, client_message_id, story_id, kind, audio_path, media_path, media_type, duration_ms, reply_to_message_id, edited_at, deleted_at, reactions, location_payload, trim_start_ms, trim_end_ms, is_muted, overlay_text")
+      .single();
+    if (error) {
+      await textMutationQueue.markFailed(clientMessageId, friendlyChatError(error));
+      setMessages((current) => {
+        const next = current.map((item) => item.client_message_id === clientMessageId ? { ...item, pending: false, mutationStatus: "failed" as const } : item);
+        setCachedConversation(otherId, next);
+        return next;
+      });
+      return;
+    }
+    await textMutationQueue.rollback(clientMessageId);
+    if (data) {
+      setMessages((current) => {
+        const next = mergeCachedMessage(current, { ...(data as Message), pending: false, mutationStatus: undefined }) as Message[];
+        setCachedConversation(otherId, next);
+        return next;
+      });
+    }
+  };
+
   const sendMessage = async () => {
     const body = draft.trim();
     if (!user || !otherId || !body || sending) return;
@@ -839,6 +888,7 @@ export default function ChatScreen() {
       setCachedConversation(otherId, next);
       return next;
     });
+    await textMutationQueue?.register("send_text", { body, replyToMessageId: replyingTo?.id ?? null }, clientMessageId);
     const { data, error } = await supabase
       .from("direct_messages")
       .insert({
@@ -853,22 +903,22 @@ export default function ChatScreen() {
     setSending(false);
     if (error) {
       if (error.code === "23505") {
+        await textMutationQueue?.rollback(clientMessageId);
         void loadMessages();
         return;
       }
+      await textMutationQueue?.markFailed(clientMessageId, friendlyChatError(error));
       setMessages((current) => {
-        const next = current.filter((item) => item.client_message_id !== clientMessageId);
+        const next = current.map((item) => item.client_message_id === clientMessageId ? { ...item, pending: false, mutationStatus: "failed" as const } : item);
         setCachedConversation(otherId, next);
         return next;
       });
-      setDraftState(body);
-      setDraft(otherId, body);
-      Alert.alert("No se pudo enviar", friendlyChatError(error));
       return;
     }
+    await textMutationQueue?.rollback(clientMessageId);
     if (data) {
       setMessages((current) => {
-        const next = mergeCachedMessage(current, { ...(data as Message), pending: false, reply_to_body: replyingTo?.body ?? null });
+        const next = mergeCachedMessage(current, { ...(data as Message), pending: false, mutationStatus: undefined, reply_to_body: replyingTo?.body ?? null });
         setCachedConversation(otherId, next);
         return next as Message[];
       });
@@ -927,7 +977,7 @@ export default function ChatScreen() {
                 const previous = messages[index + 1];
                 const grouped = isSameMessageGroup(item, previous);
                 const showDateSeparator = !previous || formatChatDateLabel(item.created_at) !== formatChatDateLabel(previous.created_at);
-                const deliveryStatus = item.pending ? "sending" : item.read_at ? "read" : "delivered";
+                const deliveryStatus = item.mutationStatus === "failed" ? "failed" : item.pending ? "sending" : item.read_at ? "read" : "delivered";
                 return (
                   <View style={{ width: "100%" }}>
                     <SwipeableMessageBubble
@@ -1052,6 +1102,7 @@ export default function ChatScreen() {
                           {new Date(item.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}{item.edited_at ? " · editado" : ""}
                         </Text>
                         {mine ? (
+                          deliveryStatus === "failed" ? <Pressable onPress={() => void retryTextMessage(item)} accessibilityRole="button" accessibilityLabel="Reintentar envío" style={{ minHeight: 32, justifyContent: "center", marginRight: 4 }}><Text style={{ color: colors.error, fontSize: 10, fontWeight: "800" }}>Reintentar envío</Text></Pressable> :
                           deliveryStatus === "sending" ? <MaterialIcons name="schedule" size={12} color={`${colors.background}CC`} /> :
                           <MaterialIcons name="done-all" size={14} color={deliveryStatus === "read" ? "#7DD3FC" : `${colors.background}CC`} />
                         ) : null}
