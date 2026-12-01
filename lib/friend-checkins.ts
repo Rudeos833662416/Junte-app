@@ -9,8 +9,10 @@ import {
 export type { HotZoneCluster } from "@/lib/map-hotspots";
 export {
   computeHotZoneCluster,
+  computeAdminVenueHotZones,
   filterFriendBrindisMarkers,
   haversineMeters,
+  spreadNearbyMarkers,
   HOT_ZONE_MIN_COUNT,
   HOT_ZONE_RADIUS_METERS,
 } from "@/lib/map-hotspots";
