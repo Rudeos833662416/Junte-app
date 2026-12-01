@@ -1,6 +1,7 @@
 import { IconSymbol } from "@/components/ui/icon-symbol";
 import { useColors } from "@/hooks/use-colors";
 import { BebeConmigoCan } from "@/components/bebe-conmigo-can";
+import { BrindisMapMarkerIcon } from "@/components/brindis-map-marker-icon";
 import { useAuth } from "@/hooks/use-auth";
 import { useAppRefresh } from "@/lib/app-refresh";
 import { fetchMapActivity, filterFriendBrindisMarkers, type FriendCheckinMarker } from "@/lib/friend-checkins";
@@ -75,6 +76,8 @@ export function SocialMapScreen({ useGoogleProvider = false }: SocialMapScreenPr
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [mapReady, setMapReady] = useState(false);
   const [trackVenueViews, setTrackVenueViews] = useState(true);
+  const [trackBrindisViews, setTrackBrindisViews] = useState(true);
+  const brindisBitmapReadyCountRef = useRef(0);
   const [is3D, setIs3D] = useState(false);
   const [isRealistic, setIsRealistic] = useState(false);
   const loadVenuesRef = useRef<() => Promise<boolean>>(async () => false);
@@ -312,12 +315,31 @@ export function SocialMapScreen({ useGoogleProvider = false }: SocialMapScreenPr
   const displayHotZones: HotZoneCluster[] = adminVenueHotZones.length ? adminVenueHotZones : [];
 
   const spreadBrindisMarkers = useMemo(() => {
-    const raw = [
-      ...activeFriendMarkers,
-      ...(selfBrindisMarker ? [selfBrindisMarker] : []),
-    ];
-    return spreadNearbyMarkers(raw);
+    // Un marcador visible por userId (el propio Brindis tiene prioridad).
+    const byUser = new Map<string, FriendCheckinMarker>();
+    for (const marker of activeFriendMarkers) {
+      byUser.set(marker.userId, marker);
+    }
+    if (selfBrindisMarker) {
+      byUser.set(selfBrindisMarker.userId, selfBrindisMarker);
+    }
+    return spreadNearbyMarkers([...byUser.values()]);
   }, [activeFriendMarkers, selfBrindisMarker]);
+
+  // Android Marker: trackear hasta que las latas pinten bitmap (fallback 1.6s).
+  useEffect(() => {
+    brindisBitmapReadyCountRef.current = 0;
+    setTrackBrindisViews(true);
+    const timer = setTimeout(() => setTrackBrindisViews(false), 1600);
+    return () => clearTimeout(timer);
+  }, [spreadBrindisMarkers]);
+
+  const onBrindisBitmapReady = useCallback(() => {
+    brindisBitmapReadyCountRef.current += 1;
+    if (brindisBitmapReadyCountRef.current >= Math.max(1, spreadBrindisMarkers.length)) {
+      setTimeout(() => setTrackBrindisViews(false), 80);
+    }
+  }, [spreadBrindisMarkers.length]);
 
   const friendBrindisCount = activeFriendMarkers.length + (selfBrindisMarker ? 1 : 0);
   const statusText =
@@ -413,7 +435,7 @@ export function SocialMapScreen({ useGoogleProvider = false }: SocialMapScreenPr
         ))}
         {spreadBrindisMarkers.map((friend) => (
           <Marker
-            key={`brindis-${friend.id}-${friend.userId}`}
+            key={`brindis-${friend.userId}`}
             coordinate={{ latitude: friend.latitude, longitude: friend.longitude }}
             title={friend.name}
             description={`${friend.venueName} · brindis activo`}
@@ -439,16 +461,12 @@ export function SocialMapScreen({ useGoogleProvider = false }: SocialMapScreenPr
                 createdAt: friend.createdAt,
               })
             }
-            tracksViewChanges={false}
-            zIndex={20 + friend.spreadIndex}
+            tracksViewChanges={trackBrindisViews}
+            zIndex={40 + friend.spreadIndex}
+            anchor={{ x: 0.5, y: 0.72 }}
             accessibilityLabel={`${friend.name}, brindis activo en ${friend.venueName}`}
           >
-            <View style={styles.friendPin} pointerEvents="none">
-              <BebeConmigoCan width={38} height={58} />
-              <View style={styles.friendNameTag}>
-                <Text numberOfLines={1} style={styles.friendNameTagText}>{friend.name}</Text>
-              </View>
-            </View>
+            <BrindisMapMarkerIcon name={friend.name} onBitmapReady={onBrindisBitmapReady} />
           </Marker>
         ))}
       </MapView>
