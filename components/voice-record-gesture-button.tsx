@@ -75,7 +75,7 @@ export function VoiceRecordGestureButton({
   }, [hasText]);
 
   const dragOffset = useRef(new Animated.ValueXY({ x: 0, y: 0 })).current;
-  const animatedStyle = typeof style === "function" ? style({ pressed: false }) : style;
+  const animatedStyle = typeof style === "function" ? style({ pressed: false, hovered: false }) : style;
 
   const resetDrag = () => {
     Animated.spring(dragOffset, {
