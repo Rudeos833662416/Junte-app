@@ -9,6 +9,7 @@ import { supabase } from "@/lib/supabase";
 import { getCachedInbox, getDraft, hydrateChatStore, setCachedInbox, type CachedConversation } from "@/lib/chat-store";
 import { createRealtimeDeduper, createRealtimeManager } from "@/lib/realtime-manager";
 import { upsertInboxConversation, type InboxMessage } from "@/lib/chat-inbox";
+import { AVATAR_CACHE_POLICY, avatarSource } from "@/lib/avatar-cache";
 
 type MessageRow = {
   id: string;
@@ -200,10 +201,10 @@ export default function MessagesInboxScreen({ embedded = false }: { embedded?: b
                 >
                   {item.avatarUrl ? (
                     <Image
-                      source={{ uri: item.avatarUrl }}
+                      source={avatarSource(item.avatarUrl)}
                       style={{ width: 44, height: 44 }}
                       contentFit="cover"
-                      cachePolicy="memory-disk"
+                      cachePolicy={AVATAR_CACHE_POLICY}
                       transition={0}
                       recyclingKey={item.otherId}
                     />

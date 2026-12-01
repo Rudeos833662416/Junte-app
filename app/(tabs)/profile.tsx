@@ -16,6 +16,7 @@ import { router } from "expo-router";
 import { ThoughtBubble, THOUGHT_MAX } from "@/components/thought-bubble";
 import { useThemeContext } from "@/lib/theme-provider";
 import { useKeyboardInset } from "@/hooks/use-keyboard-inset";
+import { AVATAR_CACHE_POLICY, avatarSource } from "@/lib/avatar-cache";
 
 type UploadKind = "avatar" | "cover";
 type UploadState = { kind: UploadKind; progress: number; message: string };
@@ -391,10 +392,10 @@ export default function ProfileScreen() {
                 >
                   {avatarUrl ? (
                     <ExpoImage
-                      source={{ uri: avatarUrl }}
+                      source={avatarSource(avatarUrl)}
                       style={{ width: "100%", height: "100%" }}
                       contentFit="cover"
-                       cachePolicy="memory-disk"
+                      cachePolicy={AVATAR_CACHE_POLICY}
                     />
                   ) : (
                     <Text className="text-3xl font-bold" style={{ color: colors.background }}>

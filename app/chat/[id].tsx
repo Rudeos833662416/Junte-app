@@ -58,6 +58,7 @@ import {
   clearDraft,
 } from "@/lib/chat-store";
 import { getChatMessageActionPolicy } from "@/lib/chat-message-actions-policy";
+import { AVATAR_CACHE_POLICY, avatarSource } from "@/lib/avatar-cache";
 
 const MAX_VOICE_DURATION_MS = 15 * 60 * 1000;
 
@@ -1021,7 +1022,7 @@ export default function ChatScreen() {
           <View className="min-w-0 flex-1 flex-row items-center gap-2">
             <View style={{ width: 36, height: 36, borderRadius: 18, backgroundColor: colors.border, alignItems: "center", justifyContent: "center", overflow: "hidden" }}>
               {otherAvatar ? (
-                <Image source={{ uri: otherAvatar }} style={{ width: 36, height: 36 }} contentFit="cover" cachePolicy="memory-disk" transition={0} recyclingKey={otherId} />
+                <Image source={avatarSource(otherAvatar)} style={{ width: 36, height: 36 }} contentFit="cover" cachePolicy={AVATAR_CACHE_POLICY} transition={0} recyclingKey={otherId} />
               ) : (
                 <Text className="text-xs font-bold text-foreground">{(otherName || "?").slice(0, 1).toUpperCase()}</Text>
               )}

@@ -9,6 +9,7 @@ import { useAuth } from "@/hooks/use-auth";
 import { supabase } from "@/lib/supabase";
 import { IconSymbol } from "@/components/ui/icon-symbol";
 import { Image as ExpoImage } from "expo-image";
+import { AVATAR_CACHE_POLICY, avatarSource } from "@/lib/avatar-cache";
 
 type PublicProfile = {
   id: string;
@@ -271,10 +272,10 @@ export default function PublicProfileScreen() {
               >
                 {profile.avatar_url ? (
                   <ExpoImage
-                    source={{ uri: profile.avatar_url }}
+                    source={avatarSource(profile.avatar_url)}
                     style={{ width: "100%", height: "100%" }}
                     contentFit="cover"
-                    cachePolicy="memory-disk"
+                    cachePolicy={AVATAR_CACHE_POLICY}
                   />
                 ) : (
                   <Text className="text-3xl font-bold" style={{ color: colors.background }}>

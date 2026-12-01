@@ -12,6 +12,7 @@ import { Image as ExpoImage } from "expo-image";
 import MessagesInboxScreen from "@/app/messages";
 import StoriesScreen from "@/app/(tabs)/stories";
 import { type StoryItem } from "@/lib/stories-store";
+import { AVATAR_CACHE_POLICY, avatarSource } from "@/lib/avatar-cache";
 
 type Friend = {
   id: string;
@@ -414,10 +415,10 @@ export default function FriendsScreen() {
             >
               {friend.avatarUrl ? (
                 <ExpoImage
-                  source={{ uri: friend.avatarUrl }}
+                  source={avatarSource(friend.avatarUrl)}
                   style={{ width: 60, height: 60, borderRadius: 30 }}
                   contentFit="cover"
-                  cachePolicy="memory-disk"
+                  cachePolicy={AVATAR_CACHE_POLICY}
                 />
               ) : (
                 <Text className="text-xl font-bold" style={{ color: colors.primary }}>
@@ -548,7 +549,7 @@ export default function FriendsScreen() {
                   >
                     <View className="h-12 w-12 items-center justify-center overflow-hidden rounded-full" style={{ backgroundColor: `${colors.primary}22` }}>
                       {request.avatarUrl ? (
-                        <ExpoImage source={{ uri: request.avatarUrl }} style={{ width: 48, height: 48 }} contentFit="cover" />
+                        <ExpoImage source={avatarSource(request.avatarUrl)} style={{ width: 48, height: 48 }} contentFit="cover" cachePolicy={AVATAR_CACHE_POLICY} />
                       ) : (
                         <Text className="text-lg font-bold" style={{ color: colors.primary }}>{getInitials(request.name)}</Text>
                       )}

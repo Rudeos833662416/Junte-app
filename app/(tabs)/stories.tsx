@@ -20,6 +20,7 @@ import { resolveCachedVideoUri } from "@/lib/video-cache";
 import { getCachedStoryGroups, hydrateStoryStore, setCachedStoryGroups, subscribeStoryGroups, type GroupedStoryUser, type StoryItem } from "@/lib/stories-store";
 import { friendlyChatError } from "@/lib/chat-errors";
 import { isDoubleTap } from "@/lib/interaction-gestures";
+import { AVATAR_CACHE_POLICY, avatarSource } from "@/lib/avatar-cache";
 import * as Haptics from "expo-haptics";
 import Svg, { Circle } from "react-native-svg";
 
@@ -173,7 +174,7 @@ function SegmentedStoryRing({ stories, avatarUrl, colors, viewedStoryIds }: { st
     <Svg width={size} height={size} style={{ position: "absolute" }}>
       {stories.map((story, index) => <Circle key={story.id} cx={size / 2} cy={size / 2} r={radius} fill="transparent" stroke={viewedStoryIds.has(story.id) ? "#9CA3AF" : colors.primary} strokeWidth={strokeWidth} strokeDasharray={`${(segment / 360) * circumference} ${circumference}`} strokeLinecap="round" transform={`rotate(${index * (360 / stories.length) - 90 + gap / 2} ${size / 2} ${size / 2})`} />)}
     </Svg>
-    {avatarUrl ? <ExpoImage source={{ uri: avatarUrl }} style={{ width: 50, height: 50, borderRadius: 25 }} contentFit="cover" cachePolicy="disk" /> : <View style={{ width: 50, height: 50, borderRadius: 25, alignItems: "center", justifyContent: "center", backgroundColor: colors.primary }}><Text style={{ color: "#FFFFFF", fontSize: 18, fontWeight: "800" }}>?</Text></View>}
+    {avatarUrl ? <ExpoImage source={avatarSource(avatarUrl)} style={{ width: 50, height: 50, borderRadius: 25 }} contentFit="cover" cachePolicy={AVATAR_CACHE_POLICY} /> : <View style={{ width: 50, height: 50, borderRadius: 25, alignItems: "center", justifyContent: "center", backgroundColor: colors.primary }}><Text style={{ color: "#FFFFFF", fontSize: 18, fontWeight: "800" }}>?</Text></View>}
   </View>;
 }
 
@@ -1199,7 +1200,7 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
               <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
                 <View style={{ width: 38, height: 38, borderRadius: 19, overflow: "hidden", alignItems: "center", justifyContent: "center", backgroundColor: colors.primary }}>
                   {activeGroup.avatarUrl ? (
-                    <ExpoImage source={{ uri: activeGroup.avatarUrl }} style={{ width: 38, height: 38, borderRadius: 19 }} contentFit="cover" cachePolicy="disk" />
+                    <ExpoImage source={avatarSource(activeGroup.avatarUrl)} style={{ width: 38, height: 38, borderRadius: 19 }} contentFit="cover" cachePolicy={AVATAR_CACHE_POLICY} />
                   ) : (
                     <Text style={{ color: "#FFFFFF", fontWeight: "800" }}>{activeGroup.userName[0]?.toUpperCase() ?? "?"}</Text>
                   )}
@@ -1314,7 +1315,7 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
               ) : viewers.map((viewer) => (
                 <View key={viewer.viewer_id} className="mb-3 flex-row items-center gap-3 rounded-2xl border p-3" style={{ borderColor: colors.border }}>
                   {viewer.avatar_url ? (
-                    <ExpoImage source={{ uri: viewer.avatar_url }} style={{ width: 40, height: 40, borderRadius: 20 }} className="h-10 w-10 rounded-full" contentFit="cover" cachePolicy="disk" />
+                    <ExpoImage source={avatarSource(viewer.avatar_url)} style={{ width: 40, height: 40, borderRadius: 20 }} className="h-10 w-10 rounded-full" contentFit="cover" cachePolicy={AVATAR_CACHE_POLICY} />
                   ) : (
                     <View className="h-10 w-10 items-center justify-center rounded-full" style={{ backgroundColor: colors.primary }}>
                       <Text className="font-bold text-white">{viewer.name[0]?.toUpperCase() ?? "?"}</Text>

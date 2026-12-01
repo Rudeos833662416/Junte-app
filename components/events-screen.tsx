@@ -16,6 +16,7 @@ import { normalizeVenueUrl, normalizeWhatsAppUrl } from "@/lib/venue-contacts";
 import { reportError } from "@/lib/report";
 import { supabase } from "@/lib/supabase";
 import { Image as ExpoImage } from "expo-image";
+import { AVATAR_CACHE_POLICY, avatarSource } from "@/lib/avatar-cache";
 import * as ImagePicker from "expo-image-picker";
 import MaterialIcons from "@expo/vector-icons/MaterialIcons";
 import MaterialCommunityIcons from "@expo/vector-icons/MaterialCommunityIcons";
@@ -997,7 +998,7 @@ export function EventsScreen() {
                   }}
                 >
                   {item.authorAvatarUrl ? (
-                    <ExpoImage source={{ uri: item.authorAvatarUrl }} style={{ width: 40, height: 40 }} contentFit="cover" />
+                    <ExpoImage source={avatarSource(item.authorAvatarUrl)} style={{ width: 40, height: 40 }} contentFit="cover" cachePolicy={AVATAR_CACHE_POLICY} />
                   ) : (
                     <Text style={{ color: colors.primary, fontWeight: "700" }}>
                       {(item.authorName[0] ?? "U").toUpperCase()}
@@ -1119,9 +1120,10 @@ export function EventsScreen() {
                       >
                         {item.avatar_url ? (
                           <ExpoImage
-                            source={{ uri: item.avatar_url }}
+                            source={avatarSource(item.avatar_url)}
                             style={{ width: 36, height: 36 }}
                             contentFit="cover"
+                            cachePolicy={AVATAR_CACHE_POLICY}
                           />
                         ) : (
                           <Text style={{ color: colors.primary, fontWeight: "700" }}>

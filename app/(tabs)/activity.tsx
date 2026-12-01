@@ -9,6 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, FlatList, Platform, Pressable, RefreshControl, Text, View } from "react-native";
 import { Swipeable } from "react-native-gesture-handler";
 import * as Haptics from "expo-haptics";
+import { AVATAR_CACHE_POLICY, avatarSource } from "@/lib/avatar-cache";
 
 type ActivityReaction = "🍺" | "🔥" | "🍻" | "🚀" | "❤️";
 const ACTIVITY_REACTIONS: ActivityReaction[] = ["🍺", "🔥", "🍻", "🚀", "❤️"];
@@ -333,10 +334,10 @@ export default function ActivityScreen() {
                       >
                         {item.avatarUrl ? (
                           <ExpoImage
-                            source={{ uri: item.avatarUrl }}
+                            source={avatarSource(item.avatarUrl)}
                             style={{ width: 48, height: 48 }}
                             contentFit="cover"
-                            cachePolicy="memory-disk"
+                            cachePolicy={AVATAR_CACHE_POLICY}
                             accessibilityLabel={`Foto de ${item.userName}`}
                           />
                         ) : (
