@@ -21,6 +21,8 @@ import { getCachedStoryGroups, hydrateStoryStore, setCachedStoryGroups, subscrib
 import { friendlyChatError } from "@/lib/chat-errors";
 import { isDoubleTap } from "@/lib/interaction-gestures";
 import { AVATAR_CACHE_POLICY, avatarSource } from "@/lib/avatar-cache";
+import { StoryPrivacySettingsModal, useStoryPrivacySettings } from "@/components/story-privacy-settings-modal";
+import { storyVisibilityFromPrivacy } from "@/lib/story-privacy-settings";
 import * as Haptics from "expo-haptics";
 import Svg, { Circle } from "react-native-svg";
 
@@ -37,7 +39,6 @@ const MAX_PREFETCH_IMAGES = 12;
 const MAX_PREFETCH_VIDEOS = 2;
 const TEXT_STORY_BACKGROUNDS = ["#FF6B00", "#1E88E5", "#8E24AA", "#00897B", "#D81B60", "#212121"];
 const TEXT_STORY_FONTS = ["System", "serif", "monospace"];
-const STORY_PRIVACY_KEY = "junta2:story-privacy:v1";
 const resolvedVideoCache = new Map<string, string>();
 
 function formatStoryAge(createdAt: string) {
@@ -220,8 +221,8 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
   const [textFontFamily, setTextFontFamily] = useState(TEXT_STORY_FONTS[0]);
   const [isPublishingText, setIsPublishingText] = useState(false);
   const [caption, setCaption] = useState("");
-  const [privacy, setPrivacy] = useState<"all_friends" | "close_friends" | "public">("all_friends");
-  const [showPrivacySettings, setShowPrivacySettings] = useState(false);
+  const storyPrivacy = useStoryPrivacySettings(user?.id);
+  const privacySettings = storyPrivacy.settings;
   const [reactionByStory, setReactionByStory] = useState<Record<number, string | null>>({});
   const [viewedStoryIds, setViewedStoryIds] = useState<Set<number>>(new Set());
   const [storyReply, setStoryReply] = useState("");
@@ -260,18 +261,6 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
     setIsChromeHidden(false);
     onViewerClose?.();
   }, [onViewerClose]);
-
-  useEffect(() => {
-    if (!user?.id) return;
-    void AsyncStorage.getItem(`${STORY_PRIVACY_KEY}:${user.id}`).then((value) => {
-      if (value === "all_friends" || value === "close_friends" || value === "public") setPrivacy(value);
-    }).catch(() => undefined);
-  }, [user?.id]);
-
-  useEffect(() => {
-    if (!user?.id) return;
-    void AsyncStorage.setItem(`${STORY_PRIVACY_KEY}:${user.id}`, privacy).catch(() => undefined);
-  }, [privacy, user?.id]);
 
   useEffect(() => {
     if (!shareText || sharedPostConsumedRef.current === shareText) return;
@@ -405,7 +394,7 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
       await supabase.rpc("purge_expired_stories");
       const { data, error } = await supabase
         .from("stories")
-        .select("id, user_id, media_url, media_type, audio_url, audio_name, music_title, caption, visibility, privacy, created_at, expires_at, text_content, text_background_color, text_font_family, trim_start_sec, trim_end_sec, is_muted")
+        .select("id, user_id, media_url, media_type, audio_url, audio_name, music_title, caption, visibility, privacy, excluded_user_ids, included_user_ids, created_at, expires_at, text_content, text_background_color, text_font_family, trim_start_sec, trim_end_sec, is_muted")
         .gt("expires_at", new Date().toISOString())
         .order("created_at", { ascending: false })
         .limit(300);
@@ -650,8 +639,10 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
       audio_url: null,
       audio_name: null,
       caption: result.caption || null,
-      visibility: privacy === "public" ? "public" : "friends",
-      privacy,
+      visibility: storyVisibilityFromPrivacy(privacySettings.mode),
+      privacy: privacySettings.mode,
+      excluded_user_ids: privacySettings.excludedUserIds,
+      included_user_ids: privacySettings.includedUserIds,
       created_at: new Date().toISOString(),
       expires_at: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
       user_name: "Mi estado",
@@ -670,7 +661,9 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
         mimeType: media.mimeType,
         type: "video",
         caption: result.caption,
-        privacy,
+        privacy: privacySettings.mode,
+        excludedUserIds: privacySettings.excludedUserIds,
+        includedUserIds: privacySettings.includedUserIds,
         trimStart,
         trimEnd,
         isMuted: result.isMuted,
@@ -685,7 +678,7 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
   const publishStory = async () => {
     if (!user || !selectedMedia || isUploading) return;
     const media = selectedMedia;
-    const selectedPrivacy = privacy;
+    const mode = privacySettings.mode;
     const tempStory: StoryItem = {
       id: -Date.now(),
       user_id: user.id,
@@ -694,8 +687,10 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
       audio_url: null,
       audio_name: null,
       caption: caption.trim() || null,
-      visibility: selectedPrivacy === "public" ? "public" : "friends",
-      privacy: selectedPrivacy,
+      visibility: storyVisibilityFromPrivacy(mode),
+      privacy: mode,
+      excluded_user_ids: privacySettings.excludedUserIds,
+      included_user_ids: privacySettings.includedUserIds,
       created_at: new Date().toISOString(),
       expires_at: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
       user_name: "Mi estado",
@@ -712,7 +707,18 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
     setSelectedMedia(null);
     setCaption("");
     try {
-      await enqueue({ userId: user.id, uri: media.uri, mimeType: media.mimeType, type: media.type, caption: tempStory.caption ?? "", privacy: selectedPrivacy, trimStart: media.type === "video" ? trimRange.start : 0, trimEnd: media.type === "video" ? trimRange.end : null });
+      await enqueue({
+        userId: user.id,
+        uri: media.uri,
+        mimeType: media.mimeType,
+        type: media.type,
+        caption: tempStory.caption ?? "",
+        privacy: mode,
+        excludedUserIds: privacySettings.excludedUserIds,
+        includedUserIds: privacySettings.includedUserIds,
+        trimStart: media.type === "video" ? trimRange.start : 0,
+        trimEnd: media.type === "video" ? trimRange.end : null,
+      });
     } catch {
       setOptimisticStories((previous) => previous.filter((item) => item.id !== tempStory.id));
       setGroupedStories((previous) => previous
@@ -727,6 +733,7 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
     if (!user || !text || isPublishingText) return;
     setIsPublishingText(true);
     try {
+      const mode = privacySettings.mode;
       const { error } = await supabase.from("stories").insert({
         user_id: user.id,
         media_url: null,
@@ -735,8 +742,10 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
         text_background_color: textBackgroundColor,
         text_font_family: textFontFamily,
         caption: null,
-        visibility: privacy === "public" ? "public" : "friends",
-        privacy,
+        visibility: storyVisibilityFromPrivacy(mode),
+        privacy: mode,
+        excluded_user_ids: mode === "friends_except" ? privacySettings.excludedUserIds : [],
+        included_user_ids: mode === "only_share_with" ? privacySettings.includedUserIds : [],
         expires_at: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
       });
       if (error) throw error;
@@ -1046,7 +1055,7 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
       <ScrollView contentContainerStyle={{ paddingBottom: 48 }} showsVerticalScrollIndicator={false} refreshControl={<RefreshControl refreshing={isRefreshing} onRefresh={() => void handleRefresh()} tintColor={colors.primary} colors={[colors.primary]} />}>
         {!embedded ? <View className="mb-4 flex-row items-start justify-between">
           <View><Text className="text-2xl font-black text-foreground">Estados</Text><Text className="text-xs text-muted">Comparte momentos que desaparecen en 24 horas</Text></View>
-          <Pressable onPress={() => setShowPrivacySettings(true)} accessibilityRole="button" accessibilityLabel="Configurar privacidad global de Estados" style={{ minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" }}><IconSymbol name="gearshape.fill" size={21} color={colors.muted} /></Pressable>
+          <Pressable onPress={storyPrivacy.open} accessibilityRole="button" accessibilityLabel="Configurar privacidad global de Estados" style={{ minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" }}><IconSymbol name="gear" size={21} color={colors.muted} /></Pressable>
         </View> : null}
 
         {/* Mi estado */}
@@ -1134,14 +1143,13 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
         )}
       </ScrollView>
 
-      <Modal visible={showPrivacySettings} transparent animationType="fade" onRequestClose={() => setShowPrivacySettings(false)}>
-        <Pressable onPress={() => setShowPrivacySettings(false)} style={{ flex: 1, justifyContent: "center", padding: 24, backgroundColor: "rgba(0,0,0,0.66)" }}>
-          <Pressable onPress={(event) => event.stopPropagation()} style={{ borderRadius: 24, padding: 22, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border }}>
-            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}><View><Text style={{ color: colors.foreground, fontSize: 19, fontWeight: "900" }}>Privacidad de Estados</Text><Text style={{ color: colors.muted, fontSize: 12, marginTop: 5 }}>Se aplicará a tus próximas publicaciones.</Text></View><Pressable onPress={() => setShowPrivacySettings(false)} accessibilityRole="button" accessibilityLabel="Cerrar privacidad"><IconSymbol name="xmark" size={20} color={colors.muted} /></Pressable></View>
-            <View style={{ gap: 10, marginTop: 18 }}>{([["all_friends", "Amigos", "Solo tus amigos aceptados"], ["close_friends", "Mejores amigos", "Solo tu lista de cercanos"], ["public", "Público", "Cualquier persona"]] as const).map(([value, label, description]) => <Pressable key={value} onPress={() => { setPrivacy(value); setShowPrivacySettings(false); }} accessibilityRole="radio" accessibilityState={{ selected: privacy === value }} style={{ minHeight: 58, borderRadius: 16, paddingHorizontal: 14, justifyContent: "center", borderWidth: 1, borderColor: privacy === value ? colors.primary : colors.border, backgroundColor: privacy === value ? `${colors.primary}14` : colors.background }}><Text style={{ color: colors.foreground, fontSize: 14, fontWeight: "800" }}>{label}</Text><Text style={{ color: colors.muted, fontSize: 12, marginTop: 3 }}>{description}</Text></Pressable>)}</View>
-          </Pressable>
-        </Pressable>
-      </Modal>
+      <StoryPrivacySettingsModal
+        userId={user?.id}
+        visible={storyPrivacy.visible}
+        settings={privacySettings}
+        onClose={storyPrivacy.close}
+        onSaved={storyPrivacy.setSettings}
+      />
       <Modal visible={showTextCreator} animationType="fade" presentationStyle="fullScreen" onRequestClose={() => setShowTextCreator(false)}>
         <View className="flex-1" style={{ backgroundColor: textBackgroundColor, paddingTop: Math.max(insets.top, 16), paddingBottom: isKeyboardVisible ? keyboardHeight + 8 : Math.max(insets.bottom, 16) }}>
           <View className="flex-row items-center justify-between px-5">
