@@ -3,7 +3,8 @@ import { useColors } from "@/hooks/use-colors";
 import { BebeConmigoCan } from "@/components/bebe-conmigo-can";
 import { useAuth } from "@/hooks/use-auth";
 import { useAppRefresh } from "@/lib/app-refresh";
-import { computeHotZoneCluster, fetchMapActivity, filterFriendBrindisMarkers, type FriendCheckinMarker } from "@/lib/friend-checkins";
+import { fetchMapActivity, filterFriendBrindisMarkers, type FriendCheckinMarker } from "@/lib/friend-checkins";
+import { computeAdminVenueHotZones, spreadNearbyMarkers, HOT_ZONE_RADIUS_METERS, type HotZoneCluster } from "@/lib/map-hotspots";
 import { syncProfileLocation } from "@/lib/location-sharing";
 import { distanceInKm, filterMapVenues, formatVenueDistance, normalizeMapVenue, VENUE_CATEGORIES, VENUE_CATEGORY_LABELS, venueCategoryIcon, venueStatusLabel, type MapVenue, type VenueCategory } from "@/lib/map-venues";
 import { supabase } from "@/lib/supabase";
@@ -12,7 +13,7 @@ import { StatusBar } from "expo-status-bar";
 import * as Location from "expo-location";
 import { Image as ExpoImage } from "expo-image";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Linking, PanResponder, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import MapView, { Circle, Marker, PROVIDER_GOOGLE, type Region } from "react-native-maps";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -280,18 +281,44 @@ export function SocialMapScreen({ useGoogleProvider = false }: SocialMapScreenPr
       createdAt: new Date().toISOString(),
     } satisfies FriendCheckinMarker;
   }, [coordinates, isActive, user]);
-  const localHotZone = useMemo(() => {
-    const points = [
-      ...activeFriendMarkers.map((m) => ({ id: m.id, latitude: m.latitude, longitude: m.longitude })),
-      ...(selfBrindisMarker
-        ? [{ id: selfBrindisMarker.id, latitude: selfBrindisMarker.latitude, longitude: selfBrindisMarker.longitude }]
-        : []),
-    ];
-    return computeHotZoneCluster(points);
+  const brindisPoints = useMemo(() => {
+    const points = activeFriendMarkers.map((m) => ({ id: m.id, latitude: m.latitude, longitude: m.longitude }));
+    if (selfBrindisMarker) {
+      points.push({ id: selfBrindisMarker.id, latitude: selfBrindisMarker.latitude, longitude: selfBrindisMarker.longitude });
+    }
+    return points;
   }, [activeFriendMarkers, selfBrindisMarker]);
-  const displayHotZoneCount = localHotZone?.count ?? hotZoneCount;
-  const displayHotZoneRadius = localHotZone?.radiusMeters ?? hotZoneRadius;
-  const displayHotZoneCenter = localHotZone?.center ?? hotZoneCenter;
+
+  const adminVenueAnchors = useMemo(() => {
+    const byId = new Map<number, { id: number; name: string; latitude: number; longitude: number }>();
+    for (const venue of venues) {
+      if (Number.isFinite(venue.latitude) && Number.isFinite(venue.longitude)) {
+        byId.set(venue.id, { id: venue.id, name: venue.name, latitude: venue.latitude, longitude: venue.longitude });
+      }
+    }
+    for (const venue of topVenues) {
+      if (Number.isFinite(venue.latitude) && Number.isFinite(venue.longitude)) {
+        byId.set(venue.id, { id: venue.id, name: venue.name, latitude: venue.latitude, longitude: venue.longitude });
+      }
+    }
+    return [...byId.values()];
+  }, [topVenues, venues]);
+
+  const adminVenueHotZones = useMemo(
+    () => computeAdminVenueHotZones(adminVenueAnchors, brindisPoints, HOT_ZONE_RADIUS_METERS, 3),
+    [adminVenueAnchors, brindisPoints],
+  );
+
+  const displayHotZones: HotZoneCluster[] = adminVenueHotZones.length ? adminVenueHotZones : [];
+
+  const spreadBrindisMarkers = useMemo(() => {
+    const raw = [
+      ...activeFriendMarkers,
+      ...(selfBrindisMarker ? [selfBrindisMarker] : []),
+    ];
+    return spreadNearbyMarkers(raw);
+  }, [activeFriendMarkers, selfBrindisMarker]);
+
   const friendBrindisCount = activeFriendMarkers.length + (selfBrindisMarker ? 1 : 0);
   const statusText =
     friendBrindisCount === 1
@@ -309,24 +336,118 @@ export function SocialMapScreen({ useGoogleProvider = false }: SocialMapScreenPr
     <View style={[styles.root, { backgroundColor: colors.abyss }]}>
       <StatusBar style="light" translucent backgroundColor="transparent" />
       <MapView ref={mapRef} style={StyleSheet.absoluteFill} provider={useGoogleProvider ? PROVIDER_GOOGLE : undefined} initialRegion={coordinates ? mapRegionFor(coordinates) : undefined} initialCamera={coordinates ? cameraFor(coordinates, is3D) : undefined} mapType={isRealistic ? "satellite" : "standard"} customMapStyle={isRealistic ? undefined : CLEAN_MAP_STYLE} pitchEnabled rotateEnabled showsBuildings={false} showsPointsOfInterest={false} showsCompass={false} showsUserLocation={false} showsMyLocationButton={false} loadingEnabled={false} onMapReady={() => setMapReady(true)} onRegionChangeComplete={setVisibleRegion}>
-        {visibleVenues.map((venue) => <Marker key={`venue-${venue.id}`} coordinate={{ latitude: venue.latitude, longitude: venue.longitude }} onPress={() => handleVenuePress(venue)} onSelect={() => handleVenuePress(venue)} anchor={{ x: 0.5, y: 1 }} tracksViewChanges={trackVenueViews} zIndex={10} accessibilityLabel={`Local ${venue.name}, ${VENUE_CATEGORY_LABELS[venue.category]}`}><View style={styles.pinHitbox}><View style={styles.pinWrap}><View style={[styles.venuePin, { backgroundColor: venueColor(venue.category) }]}><MaterialIcons name={venueCategoryIcon(venue.category)} size={18} color="#FFFFFF" /></View><View style={[styles.pinTail, { borderTopColor: venueColor(venue.category) }]} /></View></View></Marker>)}
-        {isActive && coordinates ? <Marker key="my-active-checkin" coordinate={coordinates} anchor={{ x: 0.5, y: 0.5 }} tracksViewChanges><View style={styles.beerMarker}><BebeConmigoCan width={44} height={68} /></View></Marker> : null}
-        {topVenues.filter((venue) => !venues.some((item) => item.id === venue.id)).map((venue) => <Marker key={`top-venue-${venue.id}`} coordinate={{ latitude: venue.latitude, longitude: venue.longitude }} anchor={{ x: 0.5, y: 0.5 }} tracksViewChanges={false}><View style={styles.starMarker}><MaterialIcons name="star" size={34} color="#F4C542" /><Text style={styles.starMarkerRank}>{venue.admin_rank}</Text></View></Marker>)}
-        {displayHotZoneCenter && displayHotZoneCount > 2 ? <><Circle center={displayHotZoneCenter} radius={displayHotZoneRadius} fillColor="rgba(239, 68, 68, 0.18)" strokeColor="rgba(248, 113, 113, 0.82)" strokeWidth={2} zIndex={1} /><Marker coordinate={displayHotZoneCenter} anchor={{ x: 0.5, y: 0.5 }} tracksViewChanges={false} zIndex={2}><View style={styles.hotZoneLabel}><Text style={styles.hotZoneLabelText}>{displayHotZoneCount} Brindis</Text></View></Marker></> : null}
-        {[selfBrindisMarker, ...activeFriendMarkers].filter(Boolean).map((friend) => friend && (
+        {visibleVenues.map((venue) => (
+          <Marker
+            key={`venue-${venue.id}`}
+            coordinate={{ latitude: venue.latitude, longitude: venue.longitude }}
+            title={venue.name}
+            description={VENUE_CATEGORY_LABELS[venue.category]}
+            onPress={() => handleVenuePress(venue)}
+            onSelect={() => handleVenuePress(venue)}
+            anchor={{ x: 0.5, y: 1 }}
+            tracksViewChanges={trackVenueViews}
+            zIndex={10}
+            accessibilityLabel={`Local ${venue.name}, ${VENUE_CATEGORY_LABELS[venue.category]}`}
+          >
+            <View style={styles.pinHitbox} pointerEvents="none">
+              <View style={styles.pinWrap}>
+                <View style={[styles.venuePin, { backgroundColor: venueColor(venue.category) }]}>
+                  <MaterialIcons name={venueCategoryIcon(venue.category)} size={18} color="#FFFFFF" />
+                </View>
+                <View style={[styles.pinTail, { borderTopColor: venueColor(venue.category) }]} />
+              </View>
+            </View>
+          </Marker>
+        ))}
+        
+        {topVenues.filter((venue) => !venues.some((item) => item.id === venue.id)).map((venue) => (
+          <Marker
+            key={`top-venue-${venue.id}`}
+            coordinate={{ latitude: venue.latitude, longitude: venue.longitude }}
+            title={venue.name}
+            description={`Destacado #${venue.admin_rank}`}
+            onPress={() => {
+              const full = venues.find((item) => item.id === venue.id);
+              if (full) handleVenuePress(full);
+              else {
+                setSelectedFriend(null);
+                setSelectedVenue({
+                  id: venue.id,
+                  name: venue.name,
+                  category: "other",
+                  latitude: venue.latitude,
+                  longitude: venue.longitude,
+                  address: null,
+                  city: null,
+                  admin_photo_url: null,
+                  rating: null,
+                  opening_hours: null,
+                  status: "open",
+                  active_promotion: null,
+                } as MapVenue);
+              }
+            }}
+            onSelect={() => {
+              const full = venues.find((item) => item.id === venue.id);
+              if (full) handleVenuePress(full);
+            }}
+            anchor={{ x: 0.5, y: 0.5 }}
+            tracksViewChanges={false}
+            zIndex={12}
+          >
+            <View style={styles.starMarker} pointerEvents="none">
+              <MaterialIcons name="star" size={34} color="#F4C542" />
+              <Text style={styles.starMarkerRank}>{venue.admin_rank}</Text>
+            </View>
+          </Marker>
+        ))}
+        {displayHotZones.map((zone) => (
+          <Fragment key={`hotzone-${zone.venueId ?? zone.memberIds.join("-")}`}>
+            <Circle center={zone.center} radius={zone.radiusMeters} fillColor="rgba(239, 68, 68, 0.18)" strokeColor="rgba(248, 113, 113, 0.82)" strokeWidth={2} zIndex={1} />
+            <Marker coordinate={zone.center} anchor={{ x: 0.5, y: 0.5 }} tracksViewChanges={false} zIndex={2}>
+              <View style={styles.hotZoneLabel}>
+                <Text style={styles.hotZoneLabelText}>{zone.count} Brindis{zone.venueName ? ` · ${zone.venueName}` : ""}</Text>
+              </View>
+            </Marker>
+          </Fragment>
+        ))}
+        {spreadBrindisMarkers.map((friend) => (
           <Marker
             key={`brindis-${friend.id}-${friend.userId}`}
             coordinate={{ latitude: friend.latitude, longitude: friend.longitude }}
             title={friend.name}
             description={`${friend.venueName} · brindis activo`}
-            onPress={() => handleFriendPress(friend)}
-            onSelect={() => handleFriendPress(friend)}
-            tracksViewChanges
-            zIndex={20}
+            onPress={() =>
+              handleFriendPress({
+                id: friend.id,
+                userId: friend.userId,
+                name: friend.name,
+                venueName: friend.venueName,
+                latitude: friend.trueLatitude,
+                longitude: friend.trueLongitude,
+                createdAt: friend.createdAt,
+              })
+            }
+            onSelect={() =>
+              handleFriendPress({
+                id: friend.id,
+                userId: friend.userId,
+                name: friend.name,
+                venueName: friend.venueName,
+                latitude: friend.trueLatitude,
+                longitude: friend.trueLongitude,
+                createdAt: friend.createdAt,
+              })
+            }
+            tracksViewChanges={false}
+            zIndex={20 + friend.spreadIndex}
             accessibilityLabel={`${friend.name}, brindis activo en ${friend.venueName}`}
           >
-            <View style={styles.friendPin}>
+            <View style={styles.friendPin} pointerEvents="none">
               <BebeConmigoCan width={38} height={58} />
+              <View style={styles.friendNameTag}>
+                <Text numberOfLines={1} style={styles.friendNameTagText}>{friend.name}</Text>
+              </View>
             </View>
           </Marker>
         ))}
@@ -400,6 +521,8 @@ const styles = StyleSheet.create({
   pinTail: { width: 0, height: 0, borderLeftWidth: 7, borderRightWidth: 7, borderTopWidth: 11, borderLeftColor: "transparent", borderRightColor: "transparent" },
   beerMarker: { width: 38, height: 58, alignItems: "center", justifyContent: "center", shadowColor: "#000000", shadowOpacity: 0.55, shadowRadius: 6, shadowOffset: { width: 0, height: 3 }, elevation: 7 },
   friendPin: { width: 58, height: 66, alignItems: "center", justifyContent: "center", shadowColor: "#000000", shadowOpacity: 0.55, shadowRadius: 6, shadowOffset: { width: 0, height: 3 }, elevation: 8 },
+  friendNameTag: { marginTop: 2, maxWidth: 72, paddingHorizontal: 6, paddingVertical: 2, borderRadius: 8, backgroundColor: "rgba(3, 8, 18, 0.88)", borderWidth: 1, borderColor: "#FFFFFF22" },
+  friendNameTagText: { color: "#F7FBFF", fontSize: 10, fontWeight: "800", textAlign: "center" },
   friendPreviewIcon: { width: 106, height: 106, borderRadius: 17, alignItems: "center", justifyContent: "center" },
   starMarker: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
   starMarkerRank: { position: "absolute", color: "#07111F", fontSize: 11, fontWeight: "900", top: 16 },
