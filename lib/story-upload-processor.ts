@@ -88,13 +88,17 @@ export async function processStoryUpload(job: StoryUploadJob, onProgress: (progr
   await uploadUriToStorage("stories", path, finalUri, mimeType);
   const mediaUrl = await verifyPublicStorageUrl("stories", path, job.type);
   const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+  const { normalizeStoryPrivacyMode, storyVisibilityFromPrivacy } = await import("./story-privacy-settings");
+  const mode = normalizeStoryPrivacyMode(job.privacy);
   const { error } = await supabase.from("stories").insert({
     user_id: job.userId,
     media_url: mediaUrl,
     media_type: job.type,
     caption: job.caption.trim() || null,
-    visibility: job.privacy === "public" ? "public" : "friends",
-    privacy: job.privacy,
+    visibility: storyVisibilityFromPrivacy(mode),
+    privacy: mode,
+    excluded_user_ids: mode === "friends_except" ? (job.excludedUserIds ?? []) : [],
+    included_user_ids: mode === "only_share_with" ? (job.includedUserIds ?? []) : [],
     trim_start_sec: job.type === "video" ? Math.max(0, job.trimStart ?? 0) : 0,
     trim_end_sec: job.type === "video" && job.trimEnd != null ? Math.max(job.trimStart ?? 0, job.trimEnd) : null,
     is_muted: job.type === "video" ? Boolean(job.isMuted) : false,
