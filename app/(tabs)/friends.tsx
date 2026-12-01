@@ -1,6 +1,6 @@
 import { ActivityIndicator, Animated, FlatList, KeyboardAvoidingView, Modal, Platform, Pressable, RefreshControl, Text, TextInput, TouchableOpacity, View } from "react-native";
 import QRCode from "react-native-qrcode-svg";
-import { router, useLocalSearchParams } from "expo-router";
+import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import * as Location from "expo-location";
 import { ScreenContainer } from "@/components/screen-container";
 import { useColors } from "@/hooks/use-colors";
@@ -13,6 +13,13 @@ import MessagesInboxScreen from "@/app/messages";
 import StoriesScreen from "@/app/(tabs)/stories";
 import { type StoryItem } from "@/lib/stories-store";
 import { AVATAR_CACHE_POLICY, avatarSource } from "@/lib/avatar-cache";
+import {
+  getCachedInbox,
+  getUnreadConversationsCount,
+  hydrateChatStore,
+  setCachedInbox,
+  subscribeInbox,
+} from "@/lib/chat-store";
 
 type Friend = {
   id: string;
@@ -278,13 +285,47 @@ export default function FriendsScreen() {
       setUnreadChatCount(0);
       return;
     }
-    const { count, error } = await supabase
+    const local = getUnreadConversationsCount();
+    if (getCachedInbox().length > 0) setUnreadChatCount(local);
+    const { data, error } = await supabase
       .from("direct_messages")
-      .select("id", { count: "exact", head: true })
+      .select("sender_id")
       .eq("recipient_id", user.id)
-      .is("read_at", null);
-    if (!error) setUnreadChatCount(Math.max(0, count ?? 0));
+      .is("read_at", null)
+      .limit(500);
+    if (error) return;
+    const distinct = new Set((data ?? []).map((row: { sender_id: string }) => row.sender_id));
+    setUnreadChatCount(distinct.size);
+    if (getCachedInbox().length > 0) {
+      const unreadBySender = new Map<string, number>();
+      for (const row of data ?? []) {
+        unreadBySender.set(row.sender_id, (unreadBySender.get(row.sender_id) ?? 0) + 1);
+      }
+      setCachedInbox(
+        getCachedInbox().map((item) => ({
+          ...item,
+          unread: unreadBySender.get(item.otherId) ?? 0,
+        })),
+      );
+    }
   }, [user]);
+
+  useEffect(() => {
+    if (!user?.id) return;
+    void hydrateChatStore(user.id).then(() => {
+      setUnreadChatCount(getUnreadConversationsCount());
+    });
+    return subscribeInbox(() => {
+      setUnreadChatCount(getUnreadConversationsCount());
+    });
+  }, [user?.id]);
+
+  useFocusEffect(
+    useCallback(() => {
+      void fetchUnreadChatCount();
+      setUnreadChatCount(getUnreadConversationsCount());
+    }, [fetchUnreadChatCount]),
+  );
 
   useEffect(() => {
     void fetchFriends();
@@ -304,6 +345,7 @@ export default function FriendsScreen() {
       .on("postgres_changes", { event: "*", schema: "public", table: "checkins" }, schedule)
       .on("postgres_changes", { event: "*", schema: "public", table: "friendships" }, schedule)
       .on("postgres_changes", { event: "*", schema: "public", table: "stories" }, schedule)
+      .on("postgres_changes", { event: "*", schema: "public", table: "direct_messages", filter: `recipient_id=eq.${user?.id ?? ""}` }, schedule)
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "story_views", filter: `viewer_id=eq.${user?.id ?? ""}` },
@@ -504,12 +546,34 @@ export default function FriendsScreen() {
                 accessibilityRole="tab"
                 accessibilityState={{ selected: activeSubTab === section }}
                 accessibilityLabel={section === "friends" ? "Ver mis amigos" : section === "requests" ? `Ver solicitudes${pendingRequests.length ? `, ${pendingRequests.length} pendientes` : ""}` : section === "chat" ? "Abrir chat" : "Abrir Estados"}
-                style={{ flex: section === "requests" ? 1.28 : 0.9, minHeight: 44, alignItems: "center", justifyContent: "center", borderRadius: 9, paddingHorizontal: 3, paddingVertical: 9, backgroundColor: "transparent" }}
+                style={{ flex: section === "requests" ? 1.28 : 0.9, minHeight: 44, alignItems: "center", justifyContent: "center", borderRadius: 9, paddingHorizontal: 3, paddingVertical: 9, backgroundColor: "transparent", position: "relative" }}
               >
                 <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.82} style={{ color: activeSubTab === section ? colors.primary : colors.foreground, fontSize: 12.5, fontWeight: activeSubTab === section ? "800" : "600" }}>
                   {section === "friends" ? "Amigos" : section === "requests" ? "Solicitudes" : section === "chat" ? "Chat" : "Estados"}
                 </Text>
-                {(section === "requests" ? pendingRequests.length : section === "chat" ? unreadChatCount : section === "stories" ? unseenStoryCount : 0) > 0 ? <View style={{ minWidth: 19, height: 19, paddingHorizontal: 5, marginLeft: 4, borderRadius: 10, alignItems: "center", justifyContent: "center", backgroundColor: colors.primary }}><Text style={{ color: colors.onPrimary, fontSize: 10, fontWeight: "900" }}>{Math.min(99, section === "requests" ? pendingRequests.length : section === "chat" ? unreadChatCount : unseenStoryCount)}</Text></View> : null}
+                {(section === "requests" ? pendingRequests.length : section === "chat" ? unreadChatCount : section === "stories" ? unseenStoryCount : 0) > 0 ? (
+                  <View
+                    pointerEvents="none"
+                    style={{
+                      position: "absolute",
+                      top: 2,
+                      right: 2,
+                      minWidth: 18,
+                      height: 18,
+                      paddingHorizontal: 4,
+                      borderRadius: 9,
+                      alignItems: "center",
+                      justifyContent: "center",
+                      backgroundColor: colors.primary,
+                      borderWidth: 1.5,
+                      borderColor: colors.background,
+                    }}
+                  >
+                    <Text style={{ color: colors.onPrimary, fontSize: 10, fontWeight: "900", lineHeight: 12 }}>
+                      {Math.min(99, section === "requests" ? pendingRequests.length : section === "chat" ? unreadChatCount : unseenStoryCount)}
+                    </Text>
+                  </View>
+                ) : null}
               </Pressable>
             ))}
           </View>

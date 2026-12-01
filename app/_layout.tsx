@@ -5,6 +5,7 @@ import { StatusBar } from "expo-status-bar";
 import { Component, useCallback, useEffect, useMemo, useState, type ErrorInfo, type ReactNode } from "react";
 import { ActivityIndicator, AppState, Platform, Pressable, Text, View } from "react-native";
 import { useAuth } from "@/hooks/use-auth";
+import { useColors } from "@/hooks/use-colors";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import "react-native-reanimated";
 import "@/lib/_core/nativewind-pressable";
@@ -188,6 +189,7 @@ function AuthGate() {
   const { user, loading } = useAuth();
   const router = useRouter();
   const segments = useSegments();
+  const colors = useColors();
   const firstSegment = segments[0] as string | undefined;
   const isAuthRoute = firstSegment === "login" || firstSegment === "oauth" || firstSegment === "auth";
 
@@ -350,7 +352,7 @@ function AuthGate() {
   return (
     <StoryUploadQueueProvider>
       <>
-        <Stack screenOptions={{ headerShown: false }}>
+        <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.background }, animation: Platform.OS === "android" ? "fade_from_bottom" : "default" }}>
           <Stack.Screen name="login" />
           <Stack.Screen name="(tabs)" />
           <Stack.Screen name="oauth/callback" />
@@ -360,6 +362,8 @@ function AuthGate() {
             options={{
               animation: Platform.OS === "android" ? "fade" : "default",
               headerShown: false,
+              contentStyle: { backgroundColor: colors.background },
+              freezeOnBlur: true,
             }}
           />
         </Stack>

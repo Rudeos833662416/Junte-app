@@ -48,7 +48,9 @@ import { VoiceRecordGestureButton } from "@/components/voice-record-gesture-butt
 import {
   formatChatDateLabel,
   getCachedConversation,
+  getCachedMessagesSync,
   getDraft,
+  getNewestMessageTimestamp,
   hydrateChatStore,
   isSameMessageGroup,
   markInboxConversationRead,
@@ -132,11 +134,11 @@ export default function ChatScreen() {
     [otherId, user?.id],
   );
   const insets = useSafeAreaInsets();
-  const [messages, setMessages] = useState<Message[]>(() => (otherId ? (getCachedConversation(otherId) as Message[]) : []));
+  const [messages, setMessages] = useState<Message[]>(() => (otherId ? (getCachedMessagesSync(otherId) as Message[]) : []));
   const [draft, setDraftState] = useState(() => (otherId ? getDraft(otherId) : ""));
   const [otherName, setOtherName] = useState(initialName || "Chat");
   const [otherAvatar, setOtherAvatar] = useState<string | null>(initialAvatar || null);
-  const [loading, setLoading] = useState(() => !otherId || getCachedConversation(otherId).length === 0);
+  const [loading, setLoading] = useState(() => !otherId || getCachedMessagesSync(otherId).length === 0);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [hasMoreMessages, setHasMoreMessages] = useState(true);
   const [sending, setSending] = useState(false);
@@ -273,37 +275,66 @@ export default function ChatScreen() {
 
   const loadMessages = useCallback(async () => {
     if (!user || !otherId) return;
-    if (getCachedConversation(otherId).length === 0) setLoading(true);
+    const cached = getCachedMessagesSync(otherId) as Message[];
+    const hasCache = cached.length > 0;
+    if (!hasCache) setLoading(true);
+    else setLoading(false);
     setLoadError(null);
     try {
-      const { data, error } = await supabase
+      const newestLocal = getNewestMessageTimestamp(cached);
+      let query = supabase
         .from("direct_messages")
         .select("id, sender_id, recipient_id, body, created_at, read_at, client_message_id, story_id, kind, audio_path, media_path, media_type, duration_ms, reply_to_message_id, edited_at, deleted_at, reactions, location_payload, trim_start_ms, trim_end_ms, is_muted, overlay_text")
         .or(`and(sender_id.eq.${user.id},recipient_id.eq.${otherId}),and(sender_id.eq.${otherId},recipient_id.eq.${user.id})`)
-        .order("created_at", { ascending: false })
-        .limit(100);
+        .order("created_at", { ascending: false });
+      if (hasCache && newestLocal) {
+        query = query.gte("created_at", newestLocal).limit(40);
+      } else {
+        query = query.limit(50);
+      }
+      const { data, error } = await query;
       if (error) throw error;
-      setHasMoreMessages((data ?? []).length >= 100);
-      const confirmed = await Promise.all((data ?? []).map(async (row) => withSignedMediaUrl(await withSignedAudioUrl(row as Message))));
+      const rows = (data ?? []) as Message[];
+      if (!hasCache) setHasMoreMessages(rows.length >= 50);
+      const confirmed = await Promise.all(
+        rows.map(async (row) => {
+          const local = cached.find((m) => m.id === row.id);
+          const base = local ? { ...local, ...row, pending: false } : row;
+          const withAudio = base.audio_url || !base.audio_path ? base : await withSignedAudioUrl(base);
+          const withMedia = withAudio.media_url || !withAudio.media_path ? withAudio : await withSignedMediaUrl(withAudio);
+          return withMedia;
+        }),
+      );
       const withReplies = confirmed.map((msg) => {
-        if (!msg.reply_to_message_id) return msg;
-        const parent = confirmed.find((m) => m.id === msg.reply_to_message_id);
+        if (!msg.reply_to_message_id || msg.reply_to_body) return msg;
+        const parent = confirmed.find((m) => m.id === msg.reply_to_message_id) || cached.find((m) => m.id === msg.reply_to_message_id);
         return parent ? { ...msg, reply_to_body: parent.body, reply_to_sender_id: parent.sender_id } : msg;
       });
-      setMessages((current) => {
-        const confirmedIds = new Set(withReplies.map((message) => message.client_message_id).filter(Boolean));
-        const pending = current.filter((message) => message.pending && !confirmedIds.has(message.client_message_id));
-        const next = [...withReplies, ...pending].sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
-        setCachedConversation(otherId, next);
-        return next;
-      });
-      await markMessageAsRead(otherId);
-      const profile = await supabase.from("public_profiles").select("name, avatar_url").eq("id", otherId).maybeSingle();
-      setOtherName(profile.data?.name?.trim() || initialName || "Chat");
-      setOtherAvatar(profile.data?.avatar_url || initialAvatar || null);
+      if (withReplies.length > 0 || !hasCache) {
+        setMessages((current) => {
+          const base = hasCache ? current : [];
+          const confirmedIds = new Set(withReplies.map((message) => message.client_message_id).filter(Boolean));
+          const pending = base.filter((message) => message.pending && !confirmedIds.has(message.client_message_id));
+          let next = base;
+          for (const row of withReplies) next = mergeCachedMessage(next, { ...row, pending: false }) as Message[];
+          next = [...next.filter((m) => !m.pending), ...pending].sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
+          if (hasCache && next.length === current.length && next.every((msg, idx) => {
+            const prev = current[idx];
+            return prev && prev.id === msg.id && prev.read_at === msg.read_at && prev.body === msg.body && prev.deleted_at === msg.deleted_at && prev.edited_at === msg.edited_at && JSON.stringify(prev.reactions ?? {}) === JSON.stringify(msg.reactions ?? {});
+          })) return current;
+          setCachedConversation(otherId, next);
+          return next;
+        });
+      }
+      void markMessageAsRead(otherId);
+      if (!initialName || !initialAvatar) {
+        const profile = await supabase.from("public_profiles").select("name, avatar_url").eq("id", otherId).maybeSingle();
+        if (profile.data?.name?.trim()) setOtherName(profile.data.name.trim());
+        if (profile.data?.avatar_url) setOtherAvatar(profile.data.avatar_url);
+      }
     } catch (error) {
       console.warn("Chat load failed:", error);
-      setLoadError("No se pudo actualizar la conversación. Conservamos los mensajes anteriores; inténtalo de nuevo.");
+      if (!hasCache) setLoadError("No se pudo actualizar la conversación. Conservamos los mensajes anteriores; inténtalo de nuevo.");
     } finally {
       setLoading(false);
     }
@@ -339,8 +370,15 @@ export default function ChatScreen() {
   }, [hasMoreMessages, loadingOlder, messages, otherId, user]);
 
   useEffect(() => {
-    if (user?.id) void hydrateChatStore(user.id);
-  }, [user?.id]);
+    if (!user?.id) return;
+    void hydrateChatStore(user.id).then(() => {
+      if (!otherId) return;
+      const cached = getCachedMessagesSync(otherId) as Message[];
+      if (cached.length === 0) return;
+      setMessages((current) => (current.length === 0 ? cached : current));
+      setLoading(false);
+    });
+  }, [otherId, user?.id]);
 
   useFocusEffect(
     useCallback(() => {
@@ -1036,8 +1074,10 @@ export default function ChatScreen() {
           </View>
         </View>
 
-        {loading ? (
-          <View className="flex-1 items-center justify-center"><ActivityIndicator color={colors.primary} /></View>
+        {loading && messages.length === 0 ? (
+          <View className="flex-1 items-center justify-center" style={{ backgroundColor: colors.background }}>
+            <ActivityIndicator color={colors.primary} />
+          </View>
         ) : (
           <>
             {loadError ? (
