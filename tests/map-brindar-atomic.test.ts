@@ -21,7 +21,9 @@ describe("Brindar y mapa en tiempo real", () => {
     expect(migration).toContain("'markers', v_markers");
     expect(helper).toContain("hotZoneRadius");
     expect(helper).toContain("computeHotZoneCluster");
+    expect(helper).toContain("spreadNearbyMarkers");
     expect(map).toContain("activeFriendMarkers");
-    expect(map).toContain("displayHotZoneCount > 2");
+    expect(map).toContain("displayHotZones");
+    expect(map).toContain("computeAdminVenueHotZones");
   });
 });
