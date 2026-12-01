@@ -1,0 +1,23 @@
+diff --git a/components/social-map-screen.tsx b/components/social-map-screen.tsx
+index 273c21e..dfd1ca8 100644
+--- a/components/social-map-screen.tsx
++++ b/components/social-map-screen.tsx
+@@ -3,7 +3,8 @@ import { useColors } from "@/hooks/use-colors";
+ import { BebeConmigoCan } from "@/components/bebe-conmigo-can";
+ import { useAuth } from "@/hooks/use-auth";
+ import { useAppRefresh } from "@/lib/app-refresh";
+-import { computeHotZoneCluster, fetchMapActivity, filterFriendBrindisMarkers, type FriendCheckinMarker } from "@/lib/friend-checkins";
++import { fetchMapActivity, filterFriendBrindisMarkers, type FriendCheckinMarker } from "@/lib/friend-checkins";
++import { computeAdminVenueHotZones, spreadNearbyMarkers, HOT_ZONE_RADIUS_METERS, type HotZoneCluster } from "@/lib/map-hotspots";
+ import { syncProfileLocation } from "@/lib/location-sharing";
+ import { distanceInKm, filterMapVenues, formatVenueDistance, normalizeMapVenue, VENUE_CATEGORIES, VENUE_CATEGORY_LABELS, venueCategoryIcon, venueStatusLabel, type MapVenue, type VenueCategory } from "@/lib/map-venues";
+ import { supabase } from "@/lib/supabase";
+@@ -12,7 +13,7 @@ import { StatusBar } from "expo-status-bar";
+ import * as Location from "expo-location";
+ import { Image as ExpoImage } from "expo-image";
+ import AsyncStorage from "@react-native-async-storage/async-storage";
+-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
++import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+ import { ActivityIndicator, Linking, PanResponder, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+ import MapView, { Circle, Marker, PROVIDER_GOOGLE, type Region } from "react-native-maps";
+ import { useSafeAreaInsets } from "react-native-safe-area-context";
