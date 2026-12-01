@@ -1,0 +1,51 @@
+diff --git a/app/(tabs)/stories.tsx b/app/(tabs)/stories.tsx
+index 5ebdfb3..c31dca4 100644
+--- a/app/(tabs)/stories.tsx
++++ b/app/(tabs)/stories.tsx
+@@ -21,6 +21,8 @@ import { getCachedStoryGroups, hydrateStoryStore, setCachedStoryGroups, subscribeStoryGroups, type GroupedStoryUser, type StoryItem } from "@/lib/stories-store";
+ import { friendlyChatError } from "@/lib/chat-errors";
+ import { isDoubleTap } from "@/lib/interaction-gestures";
+ import { AVATAR_CACHE_POLICY, avatarSource } from "@/lib/avatar-cache";
++import { StoryPrivacySettingsModal, useStoryPrivacySettings } from "@/components/story-privacy-settings-modal";
++import { storyVisibilityFromPrivacy } from "@/lib/story-privacy-settings";
+ import * as Haptics from "expo-haptics";
+ import Svg, { Circle } from "react-native-svg";
+ 
+@@ -37,7 +39,6 @@ const MAX_PREFETCH_IMAGES = 12;
+ const MAX_PREFETCH_VIDEOS = 2;
+ const TEXT_STORY_BACKGROUNDS = ["#FF6B00", "#1E88E5", "#8E24AA", "#00897B", "#D81B60", "#212121"];
+ const TEXT_STORY_FONTS = ["System", "serif", "monospace"];
+-const STORY_PRIVACY_KEY = "junta2:story-privacy:v1";
+ const resolvedVideoCache = new Map<string, string>();
+ 
+ function formatStoryAge(createdAt: string) {
+@@ -220,8 +221,8 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embeddedUserId, requestedStoryId: embeddedStoryId, onViewerClose }: { embedded?: boolean; requestedUserId?: string | null; requestedStoryId?: string | null; onViewerClose?: () => void }) {
+   const [textFontFamily, setTextFontFamily] = useState(TEXT_STORY_FONTS[0]);
+   const [isPublishingText, setIsPublishingText] = useState(false);
+   const [caption, setCaption] = useState("");
+-  const [privacy, setPrivacy] = useState<"all_friends" | "close_friends" | "public">("all_friends");
+-  const [showPrivacySettings, setShowPrivacySettings] = useState(false);
++  const storyPrivacy = useStoryPrivacySettings(user?.id);
++  const privacySettings = storyPrivacy.settings;
+   const [reactionByStory, setReactionByStory] = useState<Record<number, string | null>>({});
+   const [viewedStoryIds, setViewedStoryIds] = useState<Set<number>>(new Set());
+   const [storyReply, setStoryReply] = useState("");
+@@ -261,18 +262,6 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embeddedUserId, requestedStoryId: embeddedStoryId, onViewerClose }: { embedded?: boolean; requestedUserId?: string | null; requestedStoryId?: string | null; onViewerClose?: () => void }) {
+     onViewerClose?.();
+   }, [onViewerClose]);
+ 
+-  useEffect(() => {
+-    if (!user?.id) return;
+-    void AsyncStorage.getItem(`${STORY_PRIVACY_KEY}:${user.id}`).then((value) => {
+-      if (value === "all_friends" || value === "close_friends" || value === "public") setPrivacy(value);
+-    }).catch(() => undefined);
+-  }, [user?.id]);
+-
+-  useEffect(() => {
+-    if (!user?.id) return;
+-    void AsyncStorage.setItem(`${STORY_PRIVACY_KEY}:${user.id}`, privacy).catch(() => undefined);
+-  }, [privacy, user?.id]);
+-
+   useEffect(() => {
+     if (!shareText || sharedPostConsumedRef.current === shareText) return;
+     sharedPostConsumedRef.current = shareText;
