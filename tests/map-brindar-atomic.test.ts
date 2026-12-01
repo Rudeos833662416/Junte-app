@@ -20,6 +20,8 @@ describe("Brindar y mapa en tiempo real", () => {
     expect(migration).toContain("having count(b.id) >= 3");
     expect(migration).toContain("'markers', v_markers");
     expect(helper).toContain("hotZoneRadius");
-    expect(map).toContain("setFriendMarkers(activity.markers.filter");
+    expect(helper).toContain("computeHotZoneCluster");
+    expect(map).toContain("activeFriendMarkers");
+    expect(map).toContain("displayHotZoneCount > 2");
   });
 });
