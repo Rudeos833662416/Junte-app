@@ -21,14 +21,29 @@ export type HotZoneCluster = {
   center: { latitude: number; longitude: number };
   radiusMeters: number;
   memberIds: number[];
+  venueId?: number;
+  venueName?: string;
 };
 
-/** Radio de agrupación de zona caliente (metros). */
-export const HOT_ZONE_RADIUS_METERS = 25;
-/** Más de 2 personas → 3 o más. */
-export const HOT_ZONE_MIN_COUNT = 3;
+export type AdminVenueAnchor = {
+  id: number;
+  name: string;
+  latitude: number;
+  longitude: number;
+};
 
-/** Distancia real en metros (Haversine). */
+export type SpreadMarker<T extends MapPoint> = T & {
+  trueLatitude: number;
+  trueLongitude: number;
+  spreadIndex: number;
+  spreadGroupSize: number;
+};
+
+export const HOT_ZONE_RADIUS_METERS = 25;
+export const HOT_ZONE_MIN_COUNT = 3;
+export const MARKER_STACK_THRESHOLD_METERS = 6;
+export const MARKER_SPREAD_RADIUS_DEG = 0.00009;
+
 export function haversineMeters(
   a: { latitude: number; longitude: number },
   b: { latitude: number; longitude: number },
@@ -45,10 +60,6 @@ export function haversineMeters(
   return 2 * R * Math.asin(Math.min(1, Math.sqrt(h)));
 }
 
-/**
- * Agrupa puntos activos: zona caliente si count > 2 dentro de `radiusMeters` (default 25 m).
- * Devuelve el cluster más denso (o null).
- */
 export function computeHotZoneCluster(
   points: MapPoint[],
   radiusMeters: number = HOT_ZONE_RADIUS_METERS,
@@ -75,7 +86,33 @@ export function computeHotZoneCluster(
   return best;
 }
 
-/** Filtra marcadores de brindis válidos; opcionalmente excluye al usuario actual. */
+export function computeAdminVenueHotZones(
+  adminVenues: AdminVenueAnchor[],
+  brindisPoints: MapPoint[],
+  radiusMeters: number = HOT_ZONE_RADIUS_METERS,
+  minCount: number = HOT_ZONE_MIN_COUNT,
+): HotZoneCluster[] {
+  const venues = adminVenues.filter((v) => Number.isFinite(v.latitude) && Number.isFinite(v.longitude));
+  const points = brindisPoints.filter((p) => Number.isFinite(p.latitude) && Number.isFinite(p.longitude));
+  if (!venues.length || points.length < minCount) return [];
+
+  const zones: HotZoneCluster[] = [];
+  for (const venue of venues) {
+    const members = points.filter((p) => haversineMeters(venue, p) <= radiusMeters);
+    if (members.length < minCount) continue;
+    zones.push({
+      count: members.length,
+      center: { latitude: venue.latitude, longitude: venue.longitude },
+      radiusMeters,
+      memberIds: members.map((m) => m.id),
+      venueId: venue.id,
+      venueName: venue.name,
+    });
+  }
+  zones.sort((a, b) => b.count - a.count);
+  return zones;
+}
+
 export function filterFriendBrindisMarkers<T extends FriendCheckinMarkerLike>(
   markers: T[],
   options?: { excludeUserId?: string | null },
@@ -85,4 +122,58 @@ export function filterFriendBrindisMarkers<T extends FriendCheckinMarkerLike>(
     if (options?.excludeUserId && marker.userId === options.excludeUserId) return false;
     return Boolean(marker.userId) && Boolean(marker.name);
   });
+}
+
+export function spreadNearbyMarkers<T extends MapPoint>(
+  markers: T[],
+  options?: {
+    stackThresholdMeters?: number;
+    spreadRadiusDeg?: number;
+  },
+): SpreadMarker<T>[] {
+  const threshold = options?.stackThresholdMeters ?? MARKER_STACK_THRESHOLD_METERS;
+  const spreadRadius = options?.spreadRadiusDeg ?? MARKER_SPREAD_RADIUS_DEG;
+  const valid = markers.filter((m) => Number.isFinite(m.latitude) && Number.isFinite(m.longitude));
+  const ordered = [...valid].sort((a, b) => a.id - b.id);
+  const assigned = new Array(ordered.length).fill(false);
+  const result: SpreadMarker<T>[] = new Array(ordered.length);
+
+  for (let i = 0; i < ordered.length; i++) {
+    if (assigned[i]) continue;
+    const seed = ordered[i];
+    const groupIdxs: number[] = [i];
+    for (let j = i + 1; j < ordered.length; j++) {
+      if (assigned[j]) continue;
+      if (haversineMeters(seed, ordered[j]) <= threshold) groupIdxs.push(j);
+    }
+    const size = groupIdxs.length;
+    for (let g = 0; g < groupIdxs.length; g++) {
+      const idx = groupIdxs[g];
+      const marker = ordered[idx];
+      assigned[idx] = true;
+      if (size === 1) {
+        result[idx] = {
+          ...marker,
+          trueLatitude: marker.latitude,
+          trueLongitude: marker.longitude,
+          spreadIndex: 0,
+          spreadGroupSize: 1,
+        };
+      } else {
+        const angle = (2 * Math.PI * g) / size - Math.PI / 2;
+        const latOff = Math.cos(angle) * spreadRadius;
+        const lngOff = Math.sin(angle) * spreadRadius;
+        result[idx] = {
+          ...marker,
+          trueLatitude: marker.latitude,
+          trueLongitude: marker.longitude,
+          latitude: marker.latitude + latOff,
+          longitude: marker.longitude + lngOff,
+          spreadIndex: g,
+          spreadGroupSize: size,
+        };
+      }
+    }
+  }
+  return result.filter(Boolean);
 }
