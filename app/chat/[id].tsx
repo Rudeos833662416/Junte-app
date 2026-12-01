@@ -626,7 +626,9 @@ export default function ChatScreen() {
     const { data, error } = await supabase.rpc("toggle_message_reaction", { p_message_id: message.id, p_emoji: emoji });
     if (error) {
       setMessages((current) => { const next = current.map((item) => item.id === message.id ? { ...item, reactions: previousReactions } : item); setCachedConversation(otherId, next); return next; });
-      Alert.alert("No se pudo reaccionar", friendlyChatError(error));
+      const raw = error.message ?? "";
+      const looksLikeReadError = /marcar como le[ií]do|mark.*read/i.test(raw);
+      Alert.alert("No se pudo reaccionar", looksLikeReadError ? "No se pudo guardar la reacción. Inténtalo de nuevo." : friendlyChatError(error));
       return;
     }
     if (data) setMessages((current) => { const next = mergeCachedMessage(current, data as Message); setCachedConversation(otherId, next); return next as Message[]; });

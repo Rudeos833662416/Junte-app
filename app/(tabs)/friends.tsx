@@ -247,7 +247,7 @@ export default function FriendsScreen() {
       const unseenStoryUserIds = new Set(
         storyRows.filter((story) => !viewedStoryIds.has(story.id)).map((story) => story.user_id),
       );
-      setUnseenStoryCount(storyRows.filter((story) => !viewedStoryIds.has(story.id)).length);
+      setUnseenStoryCount(unseenStoryUserIds.size);
       for (const checkin of (checkins ?? []) as CheckinRow[]) {
         if (!checkinByUser.has(checkin.user_id)) checkinByUser.set(checkin.user_id, checkin);
       }
@@ -769,6 +769,7 @@ export default function FriendsScreen() {
               requestedUserId={storyViewerUserId}
               requestedStoryId={storyViewerStoryId}
               onViewerClose={handleStoryViewerClose}
+              onUnseenCountChange={setUnseenStoryCount}
             />
           </View>
           </Animated.View>

@@ -179,7 +179,7 @@ function SegmentedStoryRing({ stories, avatarUrl, colors, viewedStoryIds }: { st
   </View>;
 }
 
-export default function StoriesScreen({ embedded = false, requestedUserId: embeddedUserId, requestedStoryId: embeddedStoryId, onViewerClose }: { embedded?: boolean; requestedUserId?: string | null; requestedStoryId?: string | null; onViewerClose?: () => void }) {
+export default function StoriesScreen({ embedded = false, requestedUserId: embeddedUserId, requestedStoryId: embeddedStoryId, onViewerClose, onUnseenCountChange }: { embedded?: boolean; requestedUserId?: string | null; requestedStoryId?: string | null; onViewerClose?: () => void; onUnseenCountChange?: (count: number) => void }) {
   const colors = useColors();
   const { user } = useAuth({ autoFetch: true });
   const { userId: routeUserId, storyId: routeStoryId, shareText: routeShareText } = useLocalSearchParams<{ userId?: string; storyId?: string; shareText?: string }>();
@@ -366,6 +366,11 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
   const friendGroups = useMemo(() => groupedStories.filter((group) => !group.isSelf && group.userId !== user?.id), [groupedStories, user?.id]);
   const recentFriendGroups = useMemo(() => friendGroups.filter((group) => group.stories.some((story) => !viewedStoryIds.has(story.id))), [friendGroups, viewedStoryIds]);
   const viewedFriendGroups = useMemo(() => friendGroups.filter((group) => group.stories.every((story) => viewedStoryIds.has(story.id))), [friendGroups, viewedStoryIds]);
+
+  useEffect(() => {
+    onUnseenCountChange?.(recentFriendGroups.length);
+  }, [onUnseenCountChange, recentFriendGroups.length]);
+
 
   // Optimización: la edad relativa se calcula una vez por historia (en la carga)
   // en lugar de recalcular Date.now() en cada render/tick del visor.
@@ -921,14 +926,20 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
     if (activeStoryIndex < (activeGroup?.stories.length ?? 0) - 1) {
       setActiveStoryIndex((index) => index + 1);
       setProgressTimer(0);
-    } else if (activeGroupIndex < groupedStories.length - 1) {
+      return;
+    }
+    if (activeGroup?.isSelf) {
+      closeStoryViewer();
+      return;
+    }
+    if (activeGroupIndex < groupedStories.length - 1) {
       setActiveGroupIndex((index) => (index !== null ? index + 1 : null));
       setActiveStoryIndex(0);
       setProgressTimer(0);
-    } else {
-      closeStoryViewer();
+      return;
     }
-  }, [activeGroup?.stories.length, activeGroupIndex, activeStoryIndex, closeStoryViewer, groupedStories.length]);
+    closeStoryViewer();
+  }, [activeGroup?.isSelf, activeGroup?.stories.length, activeGroupIndex, activeStoryIndex, closeStoryViewer, groupedStories.length]);
 
   // Viewer timer logic
   useEffect(() => {
@@ -1053,10 +1064,16 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
   return (
     <ScreenContainer className={embedded ? "flex-1" : "px-5 pt-3"}>
       <ScrollView contentContainerStyle={{ paddingBottom: 48 }} showsVerticalScrollIndicator={false} refreshControl={<RefreshControl refreshing={isRefreshing} onRefresh={() => void handleRefresh()} tintColor={colors.primary} colors={[colors.primary]} />}>
-        {!embedded ? <View className="mb-4 flex-row items-start justify-between">
-          <View><Text className="text-2xl font-black text-foreground">Estados</Text><Text className="text-xs text-muted">Comparte momentos que desaparecen en 24 horas</Text></View>
-          <Pressable onPress={storyPrivacy.open} accessibilityRole="button" accessibilityLabel="Configurar privacidad global de Estados" style={{ minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" }}><IconSymbol name="gear" size={21} color={colors.muted} /></Pressable>
-        </View> : null}
+        <View className="mb-4 flex-row items-start justify-between">
+          <View>
+            {!embedded ? <Text className="text-2xl font-black text-foreground">Estados</Text> : null}
+            {!embedded ? <Text className="text-xs text-muted">Comparte momentos que desaparecen en 24 horas</Text> : null}
+            {embedded ? <Text className="text-base font-black text-foreground">Privacidad de estados</Text> : null}
+          </View>
+          <Pressable onPress={storyPrivacy.open} accessibilityRole="button" accessibilityLabel="Configurar privacidad global de Estados" style={{ minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" }}>
+            <IconSymbol name="gear" size={22} color={colors.primary} />
+          </Pressable>
+        </View>
 
         {/* Mi estado */}
         {(() => {
