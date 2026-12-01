@@ -407,6 +407,8 @@ export type Database = {
           music_source: string | null
           music_license_url: string | null
           privacy: string
+          excluded_user_ids: string[]
+          included_user_ids: string[]
           text_content: string | null
           text_background_color: string | null
           text_font_family: string | null
@@ -430,6 +432,8 @@ export type Database = {
           music_source?: string | null
           music_license_url?: string | null
           privacy?: string
+          excluded_user_ids?: string[]
+          included_user_ids?: string[]
           text_content?: string | null
           text_background_color?: string | null
           text_font_family?: string | null
@@ -453,6 +457,8 @@ export type Database = {
           music_source?: string | null
           music_license_url?: string | null
           privacy?: string
+          excluded_user_ids?: string[]
+          included_user_ids?: string[]
           text_content?: string | null
           text_background_color?: string | null
           text_font_family?: string | null
