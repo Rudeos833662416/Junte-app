@@ -41,7 +41,7 @@ export function normalizeStoryPrivacyMode(value: unknown): StoryPrivacyMode {
 }
 
 export function createStoryPrivacySettings(
-  partial?: Partial<StoryPrivacySettings> & { mode?: LegacyStoryPrivacy },
+  partial?: Partial<StoryPrivacySettings> & { mode?: StoryPrivacyMode | LegacyStoryPrivacy },
 ): StoryPrivacySettings {
   const mode = normalizeStoryPrivacyMode(partial?.mode ?? DEFAULT_STORY_PRIVACY.mode);
   const excluded = Array.isArray(partial?.excludedUserIds)
@@ -66,7 +66,7 @@ export async function loadStoryPrivacySettings(userId: string): Promise<StoryPri
     if (!raw) {
       const legacy = await AsyncStorage.getItem(`junta2:story-privacy:v1:${userId}`);
       if (legacy) {
-        return createStoryPrivacySettings({ mode: legacy as LegacyStoryPrivacy });
+        return createStoryPrivacySettings({ mode: normalizeStoryPrivacyMode(legacy) });
       }
       return { ...DEFAULT_STORY_PRIVACY, updatedAt: new Date().toISOString() };
     }
