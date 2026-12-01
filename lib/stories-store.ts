@@ -10,7 +10,9 @@ export type StoryItem = {
   music_title?: string | null;
   caption: string | null;
   visibility: "friends" | "public";
-  privacy?: "all_friends" | "close_friends" | "public";
+  privacy?: import("./story-privacy-settings").StoryPrivacyMode | "all_friends" | "close_friends" | "public";
+  excluded_user_ids?: string[] | null;
+  included_user_ids?: string[] | null;
   created_at: string;
   expires_at: string;
   user_name?: string;
