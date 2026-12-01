@@ -302,10 +302,10 @@ function AuthGate() {
               body,
               clientMessageId,
             });
-            if (!edge.ok) {
-              await sendDirectMessage(user.id, data.senderId!, body, clientMessageId);
-            }
+            const fallback = !edge.ok ? await sendDirectMessage(user.id, data.senderId!, body, clientMessageId) : null;
+            if (fallback?.error) return;
             await prefetchNotificationChat(data.senderId!, user.id);
+            await Notifications.dismissNotificationAsync(response.notification.request.identifier).catch(() => undefined);
           })();
         }
 
@@ -317,9 +317,9 @@ function AuthGate() {
               action: "brindar_reply",
               body: quickMessage,
             });
-            if (!edge.ok) {
-              await sendDirectMessage(user.id, data.senderId!, quickMessage);
-            }
+            const fallback = !edge.ok ? await sendDirectMessage(user.id, data.senderId!, quickMessage) : null;
+            if (fallback?.error) return;
+            await Notifications.dismissNotificationAsync(response.notification.request.identifier).catch(() => undefined);
           })();
         }
       };

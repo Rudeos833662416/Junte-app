@@ -139,7 +139,7 @@ Deno.serve(async (request) => {
     const payload = await request.json(); const outboxId = typeof payload.outbox_id === "string" ? payload.outbox_id : null; claimedOutboxId = outboxId; const activity = payload.record ?? payload.new ?? payload;
     const activityType = activity.type ?? (activity.sender_id && activity.body ? "direct_message" : undefined);
     const recipientId = activity.recipient_id as string | undefined; const actorId = (activity.actor_id ?? activity.sender_id) as string | undefined;
-    const supportedTypes = ["check_in", "check_out", "friend_request", "reaction_story", "direct_message", "official_post", "story_new", "comment_reply"];
+    const supportedTypes = ["check_in", "friend_request", "reaction_story", "direct_message", "official_post", "story_new", "comment_reply"];
     if (!recipientId || !actorId || !supportedTypes.includes(activityType)) return Response.json({ skipped: true, reason: "unsupported_activity" });
     const { data: blocked, error: blockedError } = await supabase.rpc("is_blocked_between", {
       p_left: actorId,
@@ -148,7 +148,7 @@ Deno.serve(async (request) => {
     if (blockedError) return Response.json({ skipped: true, reason: "blocked_relationship_guard_unavailable" }, { status: 503 });
     if (blocked === true) return Response.json({ skipped: true, reason: "blocked_relationship" });
     if (actorId === recipientId) return Response.json({ skipped: true, reason: "self_activity" });
-    const isFriendActivity = activityType === "check_in" || activityType === "check_out";
+    const isFriendActivity = activityType === "check_in";
     const isFriendRequest = activityType === "friend_request"; const isStoryReaction = activityType === "reaction_story"; const isDirectMessage = activityType === "direct_message"; const isOfficialPost = activityType === "official_post"; const isNewStory = activityType === "story_new"; const isCommentReply = activityType === "comment_reply";
     if (activityType === "check_in" && activity.checkin_id != null) {
       const { data: currentCheckin, error: currentCheckinError } = await supabase.from("checkins").select("user_id, status, is_active, expires_at").eq("id", activity.checkin_id).maybeSingle();

@@ -36,6 +36,7 @@ const MAX_PREFETCH_IMAGES = 12;
 const MAX_PREFETCH_VIDEOS = 2;
 const TEXT_STORY_BACKGROUNDS = ["#FF6B00", "#1E88E5", "#8E24AA", "#00897B", "#D81B60", "#212121"];
 const TEXT_STORY_FONTS = ["System", "serif", "monospace"];
+const STORY_PRIVACY_KEY = "junta2:story-privacy:v1";
 const resolvedVideoCache = new Map<string, string>();
 
 function formatStoryAge(createdAt: string) {
@@ -179,9 +180,10 @@ function SegmentedStoryRing({ stories, avatarUrl, colors, viewedStoryIds }: { st
 export default function StoriesScreen({ embedded = false, requestedUserId: embeddedUserId, requestedStoryId: embeddedStoryId, onViewerClose }: { embedded?: boolean; requestedUserId?: string | null; requestedStoryId?: string | null; onViewerClose?: () => void }) {
   const colors = useColors();
   const { user } = useAuth({ autoFetch: true });
-  const { userId: routeUserId, storyId: routeStoryId } = useLocalSearchParams<{ userId?: string; storyId?: string }>();
+  const { userId: routeUserId, storyId: routeStoryId, shareText: routeShareText } = useLocalSearchParams<{ userId?: string; storyId?: string; shareText?: string }>();
   const requestedUserId = embeddedUserId ?? routeUserId;
   const requestedStoryId = embeddedStoryId ?? routeStoryId;
+  const shareText = typeof routeShareText === "string" ? routeShareText : undefined;
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { keyboardHeight, isKeyboardVisible } = useKeyboardInset();
@@ -218,6 +220,7 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
   const [isPublishingText, setIsPublishingText] = useState(false);
   const [caption, setCaption] = useState("");
   const [privacy, setPrivacy] = useState<"all_friends" | "close_friends" | "public">("all_friends");
+  const [showPrivacySettings, setShowPrivacySettings] = useState(false);
   const [reactionByStory, setReactionByStory] = useState<Record<number, string | null>>({});
   const [viewedStoryIds, setViewedStoryIds] = useState<Set<number>>(new Set());
   const [storyReply, setStoryReply] = useState("");
@@ -246,6 +249,7 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
   const storiesRequestIdRef = useRef(0);
   const prefetchedStoryMediaRef = useRef(new Set<string>());
   const requestedUserConsumedRef = useRef<string | null>(null);
+  const sharedPostConsumedRef = useRef<string | null>(null);
   const videoAdvancedStoryRef = useRef<number | null>(null);
   const closeStoryViewer = useCallback(() => {
     setActiveGroupIndex(null);
@@ -255,6 +259,29 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
     setIsChromeHidden(false);
     onViewerClose?.();
   }, [onViewerClose]);
+
+  useEffect(() => {
+    if (!user?.id) return;
+    void AsyncStorage.getItem(`${STORY_PRIVACY_KEY}:${user.id}`).then((value) => {
+      if (value === "all_friends" || value === "close_friends" || value === "public") setPrivacy(value);
+    }).catch(() => undefined);
+  }, [user?.id]);
+
+  useEffect(() => {
+    if (!user?.id) return;
+    void AsyncStorage.setItem(`${STORY_PRIVACY_KEY}:${user.id}`, privacy).catch(() => undefined);
+  }, [privacy, user?.id]);
+
+  useEffect(() => {
+    if (!shareText || sharedPostConsumedRef.current === shareText) return;
+    sharedPostConsumedRef.current = shareText;
+    setTextDraft(shareText);
+    setShowTextCreator(true);
+  }, [shareText]);
+
+  useEffect(() => {
+    if (!shareText) sharedPostConsumedRef.current = null;
+  }, [shareText]);
 
   useEffect(() => {
     setActiveStoryUserId(activeGroupIndex === null ? null : groupedStories[activeGroupIndex]?.userId ?? null);
@@ -683,7 +710,6 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
     });
     setSelectedMedia(null);
     setCaption("");
-    setPrivacy("all_friends");
     try {
       await enqueue({ userId: user.id, uri: media.uri, mimeType: media.mimeType, type: media.type, caption: tempStory.caption ?? "", privacy: selectedPrivacy, trimStart: media.type === "video" ? trimRange.start : 0, trimEnd: media.type === "video" ? trimRange.end : null });
     } catch {
@@ -715,7 +741,6 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
       if (error) throw error;
       setTextDraft("");
       setShowTextCreator(false);
-      setPrivacy("all_friends");
       await fetchStories();
     } catch {
       Alert.alert("No se pudo publicar", "No se pudo publicar el Estado. Inténtalo nuevamente.");
@@ -1018,9 +1043,9 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
   return (
     <ScreenContainer className={embedded ? "flex-1" : "px-5 pt-3"}>
       <ScrollView contentContainerStyle={{ paddingBottom: 48 }} showsVerticalScrollIndicator={false} refreshControl={<RefreshControl refreshing={isRefreshing} onRefresh={() => void handleRefresh()} tintColor={colors.primary} colors={[colors.primary]} />}>
-        {!embedded ? <View className="mb-4">
-          <Text className="text-2xl font-black text-foreground">Estados</Text>
-          <Text className="text-xs text-muted">Comparte momentos que desaparecen en 24 horas</Text>
+        {!embedded ? <View className="mb-4 flex-row items-start justify-between">
+          <View><Text className="text-2xl font-black text-foreground">Estados</Text><Text className="text-xs text-muted">Comparte momentos que desaparecen en 24 horas</Text></View>
+          <Pressable onPress={() => setShowPrivacySettings(true)} accessibilityRole="button" accessibilityLabel="Configurar privacidad global de Estados" style={{ minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" }}><IconSymbol name="gearshape.fill" size={21} color={colors.muted} /></Pressable>
         </View> : null}
 
         {/* Mi estado */}
@@ -1108,6 +1133,14 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
         )}
       </ScrollView>
 
+      <Modal visible={showPrivacySettings} transparent animationType="fade" onRequestClose={() => setShowPrivacySettings(false)}>
+        <Pressable onPress={() => setShowPrivacySettings(false)} style={{ flex: 1, justifyContent: "center", padding: 24, backgroundColor: "rgba(0,0,0,0.66)" }}>
+          <Pressable onPress={(event) => event.stopPropagation()} style={{ borderRadius: 24, padding: 22, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border }}>
+            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}><View><Text style={{ color: colors.foreground, fontSize: 19, fontWeight: "900" }}>Privacidad de Estados</Text><Text style={{ color: colors.muted, fontSize: 12, marginTop: 5 }}>Se aplicará a tus próximas publicaciones.</Text></View><Pressable onPress={() => setShowPrivacySettings(false)} accessibilityRole="button" accessibilityLabel="Cerrar privacidad"><IconSymbol name="xmark" size={20} color={colors.muted} /></Pressable></View>
+            <View style={{ gap: 10, marginTop: 18 }}>{([["all_friends", "Amigos", "Solo tus amigos aceptados"], ["close_friends", "Mejores amigos", "Solo tu lista de cercanos"], ["public", "Público", "Cualquier persona"]] as const).map(([value, label, description]) => <Pressable key={value} onPress={() => { setPrivacy(value); setShowPrivacySettings(false); }} accessibilityRole="radio" accessibilityState={{ selected: privacy === value }} style={{ minHeight: 58, borderRadius: 16, paddingHorizontal: 14, justifyContent: "center", borderWidth: 1, borderColor: privacy === value ? colors.primary : colors.border, backgroundColor: privacy === value ? `${colors.primary}14` : colors.background }}><Text style={{ color: colors.foreground, fontSize: 14, fontWeight: "800" }}>{label}</Text><Text style={{ color: colors.muted, fontSize: 12, marginTop: 3 }}>{description}</Text></Pressable>)}</View>
+          </Pressable>
+        </Pressable>
+      </Modal>
       <Modal visible={showTextCreator} animationType="fade" presentationStyle="fullScreen" onRequestClose={() => setShowTextCreator(false)}>
         <View className="flex-1" style={{ backgroundColor: textBackgroundColor, paddingTop: Math.max(insets.top, 16), paddingBottom: isKeyboardVisible ? keyboardHeight + 8 : Math.max(insets.bottom, 16) }}>
           <View className="flex-row items-center justify-between px-5">
@@ -1134,9 +1167,7 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
           <LinearGradient pointerEvents="none" colors={["rgba(0,0,0,0)", "rgba(0,0,0,0.84)"]} style={{ position: "absolute", bottom: 0, left: 0, right: 0, height: 240 }} />
           <View style={{ zIndex: 10, paddingTop: Math.max(insets.top + 8, 20), paddingHorizontal: 14, flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
             <Pressable onPress={() => setSelectedMedia(null)} accessibilityRole="button" accessibilityLabel="Volver" style={{ width: 42, height: 42, borderRadius: 21, backgroundColor: "rgba(0,0,0,0.5)", alignItems: "center", justifyContent: "center" }}><IconSymbol name="chevron.left" size={24} color="#FFFFFF" /></Pressable>
-            <View style={{ flexDirection: "row", gap: 6 }}>
-              {([["all_friends", "Amigos"], ["close_friends", "Cercanos"], ["public", "Público"]] as const).map(([value, label]) => <Pressable key={value} onPress={() => setPrivacy(value)} style={{ paddingHorizontal: 12, paddingVertical: 7, borderRadius: 18, backgroundColor: privacy === value ? colors.primary : "rgba(0,0,0,0.55)", borderWidth: 1, borderColor: privacy === value ? colors.primary : "rgba(255,255,255,0.22)" }}><Text style={{ color: "#FFFFFF", fontSize: 12, fontWeight: "700" }}>{label}</Text></Pressable>)}
-            </View>
+            <View style={{ width: 42 }} />
             {selectedMedia?.type === "video" ? <Pressable onPress={() => setPreviewMuted((muted) => !muted)} accessibilityRole="button" accessibilityLabel={previewMuted ? "Activar sonido de la vista previa" : "Silenciar vista previa"} style={{ width: 42, height: 42, borderRadius: 21, alignItems: "center", justifyContent: "center", backgroundColor: "rgba(0,0,0,0.5)" }}><IconSymbol name={previewMuted ? "speaker.slash.fill" : "speaker.wave.2.fill"} size={20} color="#FFFFFF" /></Pressable> : <View style={{ width: 42 }} />}
           </View>
           {selectedMedia?.type === "video" ? <View style={{ zIndex: 10, paddingHorizontal: 14 }}><TrimRangeControl duration={videoDuration} range={trimRange} colors={colors} onChange={setTrimRange} /></View> : null}

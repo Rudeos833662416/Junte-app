@@ -29,7 +29,6 @@ import {
   ScrollView,
   Modal,
   Pressable,
-  Share,
   Text,
   TextInput,
   View,
@@ -509,10 +508,6 @@ export function EventsScreen() {
     }
     router.push({ pathname: "/(tabs)/map", params });
   };
-  const openAuthorChat = (post: OfficialPost) => {
-    if (!user || post.created_by === user.id) return;
-    router.push({ pathname: "/chat/[id]", params: { id: post.created_by, name: post.authorName, ...(post.authorAvatarUrl ? { avatarUrl: post.authorAvatarUrl } : {}) } });
-  };
 
   const toggleLike = async (post: OfficialPost) => {
     if (!user) return;
@@ -577,15 +572,13 @@ export function EventsScreen() {
     }
   };
 
-  const sharePost = async (post: OfficialPost) => {
-    try {
-      await Share.share({
-        message: `${post.authorName}${post.caption ? `: ${post.caption}` : ""}\n${post.media_url}`,
-        url: post.media_url,
-      });
-    } catch (err) {
-      reportError(err, { action: "sharePost" });
-    }
+  const sharePostToStory = (post: OfficialPost) => {
+    router.push({
+      pathname: "/(tabs)/stories",
+      params: {
+        shareText: `${post.authorName}${post.caption ? `: ${post.caption}` : ""}\n${post.media_url}`,
+      },
+    });
   };
 
   const softDelete = async (postId: string) => {
@@ -1059,13 +1052,7 @@ export function EventsScreen() {
                   <MaterialIcons name="chat-bubble-outline" size={20} color={colors.muted} />
                   <Text style={{ color: colors.foreground }}>{item.commentCount}</Text>
                 </Pressable>
-                {item.created_by !== user?.id ? (
-                  <Pressable onPress={() => openAuthorChat(item)} accessibilityRole="button" accessibilityLabel={`Abrir chat con ${item.authorName}`} hitSlop={8} className="flex-row items-center gap-1">
-                    <MaterialIcons name="message" size={20} color={colors.muted} />
-                    <Text style={{ color: colors.foreground }}>Chat</Text>
-                  </Pressable>
-                ) : null}
-                <Pressable onPress={() => void sharePost(item)} hitSlop={8}>
+                <Pressable onPress={() => sharePostToStory(item)} accessibilityLabel="Compartir en Estados" hitSlop={8}>
                   <MaterialIcons name="share" size={20} color={colors.muted} />
                 </Pressable>
                 {isAdmin ? (
@@ -1203,7 +1190,7 @@ export function EventsScreen() {
             )}
             {replyTo ? (
               <Text className="mb-1 text-xs text-muted">
-                Respondiendo a {replyTo.name}{" "}
+                Respondiendo a @{replyTo.name}{" "}
                 <Text style={{ color: colors.primary }} onPress={() => setReplyTo(null)}>
                   (cancelar)
                 </Text>

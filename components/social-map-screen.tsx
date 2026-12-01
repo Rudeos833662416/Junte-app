@@ -65,6 +65,7 @@ export function SocialMapScreen({ useGoogleProvider = false }: SocialMapScreenPr
   const [topVenues, setTopVenues] = useState<TopVenueMarker[]>([]);
   const [venues, setVenues] = useState<MapVenue[]>([]);
   const [selectedVenue, setSelectedVenue] = useState<MapVenue | null>(null);
+  const [selectedFriend, setSelectedFriend] = useState<FriendCheckinMarker | null>(null);
   const [category, setCategory] = useState<VenueCategory>("all");
   const [permission, setPermission] = useState<Location.PermissionStatus | "checking">("checking");
   const [servicesEnabled, setServicesEnabled] = useState<boolean | null>(null);
@@ -237,7 +238,12 @@ export function SocialMapScreen({ useGoogleProvider = false }: SocialMapScreenPr
   const openVenueProfile = () => { if (!selectedVenue) return; router.push({ pathname: "/(tabs)/events", params: { venueId: String(selectedVenue.id) } }); };
   const handleVenuePress = useCallback((venue: MapVenue) => {
     dismissedFocusVenueIdRef.current = null;
+    setSelectedFriend(null);
     setSelectedVenue(venue);
+  }, []);
+  const handleFriendPress = useCallback((friend: FriendCheckinMarker) => {
+    setSelectedVenue(null);
+    setSelectedFriend(friend);
   }, []);
   const dismissVenuePreview = () => {
     if (params.focusVenueId) dismissedFocusVenueIdRef.current = String(params.focusVenueId);
@@ -259,7 +265,7 @@ export function SocialMapScreen({ useGoogleProvider = false }: SocialMapScreenPr
         {isActive && coordinates ? <Marker key="my-active-checkin" coordinate={coordinates} anchor={{ x: 0.5, y: 0.5 }} tracksViewChanges><View style={styles.beerMarker}><BebeConmigoCan width={44} height={68} /></View></Marker> : null}
         {topVenues.filter((venue) => !venues.some((item) => item.id === venue.id)).map((venue) => <Marker key={`top-venue-${venue.id}`} coordinate={{ latitude: venue.latitude, longitude: venue.longitude }} anchor={{ x: 0.5, y: 0.5 }} tracksViewChanges={false}><View style={styles.starMarker}><MaterialIcons name="star" size={34} color="#F4C542" /><Text style={styles.starMarkerRank}>{venue.admin_rank}</Text></View></Marker>)}
         {hotZoneCenter && hotZoneCount > 0 ? <><Circle center={hotZoneCenter} radius={hotZoneRadius} fillColor="rgba(239, 68, 68, 0.18)" strokeColor="rgba(248, 113, 113, 0.82)" strokeWidth={2} zIndex={1} /><Marker coordinate={hotZoneCenter} anchor={{ x: 0.5, y: 0.5 }} tracksViewChanges={false} zIndex={2}><View style={styles.hotZoneLabel}><Text style={styles.hotZoneLabelText}>{hotZoneCount} Brindis</Text></View></Marker></> : null}
-        {friendMarkers.map((friend) => <Marker key={`${friend.id}-${friend.userId}`} coordinate={{ latitude: friend.latitude, longitude: friend.longitude }} title={friend.name} description={`${friend.venueName} · check-in activo`} tracksViewChanges={false}><View style={styles.beerMarker}><BebeConmigoCan width={44} height={68} /></View></Marker>)}
+        {friendMarkers.map((friend) => <Marker key={`${friend.id}-${friend.userId}`} coordinate={{ latitude: friend.latitude, longitude: friend.longitude }} title={friend.name} description={`${friend.venueName} · brindis activo`} onPress={() => handleFriendPress(friend)} tracksViewChanges={false} accessibilityLabel={`${friend.name}, brindis activo en ${friend.venueName}`}><View style={styles.friendPin}><BebeConmigoCan width={38} height={58} /></View></Marker>)}
       </MapView>
 
       <View style={styles.headerWrap}>
@@ -274,6 +280,10 @@ export function SocialMapScreen({ useGoogleProvider = false }: SocialMapScreenPr
         {selectedVenue.admin_photo_url ? <ExpoImage source={{ uri: selectedVenue.admin_photo_url }} cachePolicy="memory-disk" contentFit="cover" style={styles.previewImage} /> : <View style={[styles.previewImage, styles.previewPlaceholder, { backgroundColor: venueColor(selectedVenue.category) }]}><MaterialIcons name="place" size={34} color="#FFFFFF" /></View>}
         <View style={styles.previewContent}><View style={styles.previewTitleRow}><Text numberOfLines={1} style={[styles.previewTitle, { color: colors.foreground }]}>{selectedVenue.name}</Text><Pressable onPress={(event) => { event.stopPropagation(); dismissVenuePreview(); }} accessibilityRole="button" accessibilityLabel="Cerrar vista previa" hitSlop={8}><MaterialIcons name="close" size={20} color={colors.muted} /></Pressable></View><Text style={[styles.previewMeta, { color: colors.muted }]}>{venueStatusLabel(selectedVenue.status)} · {distanceLabel}</Text><Text style={[styles.previewMeta, { color: colors.muted }]}>{selectedVenue.rating != null ? `★ ${selectedVenue.rating.toFixed(1)}` : "Sin calificación"}{selectedVenue.opening_hours ? ` · ${selectedVenue.opening_hours}` : ""}</Text>{selectedVenue.active_promotion ? <View style={styles.promoBadge}><Text style={styles.promoText}>{selectedVenue.active_promotion}</Text></View> : null}<Text style={[styles.openHint, { color: colors.primary }]}>Ver perfil del local →</Text></View>
       </Pressable> : null}
+      {selectedFriend ? <View accessibilityRole="summary" accessibilityLabel={`Brindis activo de ${selectedFriend.name}`} style={[styles.previewCard, { bottom: insets.bottom + 92, backgroundColor: colors.surface }]}>
+        <View style={[styles.friendPreviewIcon, { backgroundColor: `${colors.primary}18` }]}><BebeConmigoCan width={38} height={56} /></View>
+        <View style={styles.previewContent}><View style={styles.previewTitleRow}><Text numberOfLines={1} style={[styles.previewTitle, { color: colors.foreground }]}>{selectedFriend.name}</Text><Pressable onPress={() => setSelectedFriend(null)} accessibilityRole="button" accessibilityLabel="Cerrar brindis seleccionado" hitSlop={8}><MaterialIcons name="close" size={20} color={colors.muted} /></Pressable></View><Text style={[styles.previewMeta, { color: colors.muted }]}>Brindis activo · {selectedFriend.venueName}</Text><Text style={[styles.openHint, { color: colors.primary }]}>Activo desde {new Date(selectedFriend.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</Text></View>
+      </View> : null}
 
       {!coordinates ? (
         <View style={[styles.permissionCard, { bottom: insets.bottom + 32 }]}>
@@ -325,6 +335,8 @@ const styles = StyleSheet.create({
   venuePin: { width: 38, height: 38, borderRadius: 19, alignItems: "center", justifyContent: "center", borderWidth: 3, borderColor: "#FFFFFF", shadowColor: "#000", shadowOpacity: 0.35, shadowRadius: 5, shadowOffset: { width: 0, height: 3 }, elevation: 7 },
   pinTail: { width: 0, height: 0, borderLeftWidth: 7, borderRightWidth: 7, borderTopWidth: 11, borderLeftColor: "transparent", borderRightColor: "transparent" },
   beerMarker: { width: 38, height: 58, alignItems: "center", justifyContent: "center", shadowColor: "#000000", shadowOpacity: 0.55, shadowRadius: 6, shadowOffset: { width: 0, height: 3 }, elevation: 7 },
+  friendPin: { width: 58, height: 66, alignItems: "center", justifyContent: "center", shadowColor: "#000000", shadowOpacity: 0.55, shadowRadius: 6, shadowOffset: { width: 0, height: 3 }, elevation: 8 },
+  friendPreviewIcon: { width: 106, height: 106, borderRadius: 17, alignItems: "center", justifyContent: "center" },
   starMarker: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
   starMarkerRank: { position: "absolute", color: "#07111F", fontSize: 11, fontWeight: "900", top: 16 },
   hotZoneLabel: { paddingHorizontal: 13, paddingVertical: 8, borderRadius: 999, backgroundColor: "rgba(3, 8, 18, 0.92)", borderWidth: 1, borderColor: "rgba(248, 113, 113, 0.65)" },

@@ -59,6 +59,8 @@ export default function FriendsScreen() {
   const [isLoadingNearby, setIsLoadingNearby] = useState(false);
   const [nearbyError, setNearbyError] = useState<string | null>(null);
   const [pendingRequests, setPendingRequests] = useState<PendingRequest[]>([]);
+  const [unreadChatCount, setUnreadChatCount] = useState(0);
+  const [unseenStoryCount, setUnseenStoryCount] = useState(0);
   const [requestsError, setRequestsError] = useState<string | null>(null);
   const [respondingRequestId, setRespondingRequestId] = useState<number | null>(null);
   const [activeSubTab, setActiveSubTab] = useState<"friends" | "requests" | "chat" | "stories">("friends");
@@ -204,6 +206,7 @@ export default function FriendsScreen() {
       );
       if (friendIds.length === 0) {
         setFriends([]);
+        setUnseenStoryCount(0);
         return;
       }
 
@@ -236,6 +239,7 @@ export default function FriendsScreen() {
       const unseenStoryUserIds = new Set(
         storyRows.filter((story) => !viewedStoryIds.has(story.id)).map((story) => story.user_id),
       );
+      setUnseenStoryCount(storyRows.filter((story) => !viewedStoryIds.has(story.id)).length);
       for (const checkin of (checkins ?? []) as CheckinRow[]) {
         if (!checkinByUser.has(checkin.user_id)) checkinByUser.set(checkin.user_id, checkin);
       }
@@ -268,15 +272,30 @@ export default function FriendsScreen() {
     }
   }, [user]);
 
+  const fetchUnreadChatCount = useCallback(async () => {
+    if (!user) {
+      setUnreadChatCount(0);
+      return;
+    }
+    const { count, error } = await supabase
+      .from("direct_messages")
+      .select("id", { count: "exact", head: true })
+      .eq("recipient_id", user.id)
+      .is("read_at", null);
+    if (!error) setUnreadChatCount(Math.max(0, count ?? 0));
+  }, [user]);
+
   useEffect(() => {
     void fetchFriends();
     void fetchPendingRequests();
+    void fetchUnreadChatCount();
     let timer: ReturnType<typeof setTimeout> | null = null;
     const schedule = () => {
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
         void fetchFriends();
         void fetchPendingRequests();
+        void fetchUnreadChatCount();
       }, 400);
     };
     const channel = supabase
@@ -294,7 +313,7 @@ export default function FriendsScreen() {
       if (timer) clearTimeout(timer);
       void supabase.removeChannel(channel);
     };
-  }, [fetchFriends, fetchPendingRequests, user?.id]);
+  }, [fetchFriends, fetchPendingRequests, fetchUnreadChatCount, user?.id]);
 
   const filteredFriends = useMemo(
     () => friends.filter((friend) => friend.name.toLowerCase().includes(searchQuery.toLowerCase())),
@@ -341,8 +360,8 @@ export default function FriendsScreen() {
 
   const handleRefresh = useCallback(async () => {
     setIsRefreshing(true);
-    try { await Promise.all([fetchFriends(), fetchPendingRequests()]); } finally { setIsRefreshing(false); }
-  }, [fetchFriends, fetchPendingRequests]);
+    try { await Promise.all([fetchFriends(), fetchPendingRequests(), fetchUnreadChatCount()]); } finally { setIsRefreshing(false); }
+  }, [fetchFriends, fetchPendingRequests, fetchUnreadChatCount]);
 
   const renderFriendCard = ({ item: friend }: { item: Friend }) => {
     const isInBar = friend.status === "in_bar";
@@ -487,8 +506,9 @@ export default function FriendsScreen() {
                 style={{ flex: section === "requests" ? 1.28 : 0.9, minHeight: 44, alignItems: "center", justifyContent: "center", borderRadius: 9, paddingHorizontal: 3, paddingVertical: 9, backgroundColor: "transparent" }}
               >
                 <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.82} style={{ color: activeSubTab === section ? colors.primary : colors.foreground, fontSize: 12.5, fontWeight: activeSubTab === section ? "800" : "600" }}>
-                  {section === "friends" ? "Amigos" : section === "requests" ? `Solicitudes${pendingRequests.length ? ` (${pendingRequests.length})` : ""}` : section === "chat" ? "Chat" : "Estados"}
+                  {section === "friends" ? "Amigos" : section === "requests" ? "Solicitudes" : section === "chat" ? "Chat" : "Estados"}
                 </Text>
+                {(section === "requests" ? pendingRequests.length : section === "chat" ? unreadChatCount : section === "stories" ? unseenStoryCount : 0) > 0 ? <View style={{ minWidth: 19, height: 19, paddingHorizontal: 5, marginLeft: 4, borderRadius: 10, alignItems: "center", justifyContent: "center", backgroundColor: colors.primary }}><Text style={{ color: colors.onPrimary, fontSize: 10, fontWeight: "900" }}>{Math.min(99, section === "requests" ? pendingRequests.length : section === "chat" ? unreadChatCount : unseenStoryCount)}</Text></View> : null}
               </Pressable>
             ))}
           </View>

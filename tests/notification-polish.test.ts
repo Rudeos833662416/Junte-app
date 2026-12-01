@@ -42,6 +42,12 @@ describe("pulido de notificaciones", () => {
     expect(functionSource).toContain('screen: isDirectMessage ? "chat" : isOfficialPost || isCommentReply ? "events"');
   });
 
+  it("no convierte la desactivación de un brindis en una notificación push", () => {
+    expect(functionSource).toContain('["check_in", "friend_request"');
+    expect(functionSource).toContain('const isFriendActivity = activityType === "check_in"');
+    expect(functionSource).not.toContain('["check_in", "check_out",');
+  });
+
   it("no reutiliza el tópico Realtime de la insignia entre montajes del tab bar", () => {
     expect(tabsLayoutSource).toContain("badge-${userId}-${Date.now()}-");
     expect(tabsLayoutSource).toContain("channel.on(");

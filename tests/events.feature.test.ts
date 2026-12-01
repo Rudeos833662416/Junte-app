@@ -6,6 +6,7 @@ const eventsSource = [
   readFileSync(resolve(process.cwd(), "components/events-screen.tsx"), "utf8"),
   readFileSync(resolve(process.cwd(), "app/events-completo-restaurado.tsx"), "utf8"),
 ].join("\n");
+const storiesSource = readFileSync(resolve(process.cwd(), "app/(tabs)/stories.tsx"), "utf8");
 const tabsSource = readFileSync(resolve(process.cwd(), "app/(tabs)/_layout.tsx"), "utf8");
 const homeSource = readFileSync(resolve(process.cwd(), "app/(tabs)/index.tsx"), "utf8");
 const iconSource = readFileSync(resolve(process.cwd(), "components/ui/icon-symbol.tsx"), "utf8");
@@ -88,5 +89,12 @@ describe("Navegación y consistencia visual", () => {
     expect(eventsSource).toContain("featuredVenues.map((venue)");
     expect(eventsSource).not.toContain("featuredVenuesLoop");
     expect(eventsSource).toContain('.neq("source", "device")');
+  });
+
+  it("abre el compositor de Estados con una publicación compartida", () => {
+    expect(eventsSource).toContain('pathname: "/(tabs)/stories"');
+    expect(eventsSource).toContain("shareText:");
+    expect(storiesSource).toContain("setShowTextCreator(true)");
+    expect(storiesSource).toContain("routeShareText");
   });
 });
