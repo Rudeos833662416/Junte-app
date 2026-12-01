@@ -7,11 +7,12 @@ import {
   haversineMeters,
   HOT_ZONE_MIN_COUNT,
   HOT_ZONE_RADIUS_METERS,
-  type FriendCheckinMarker,
-} from "../lib/friend-checkins";
+  type FriendCheckinMarkerLike,
+} from "../lib/map-hotspots";
 
 const mapSource = readFileSync(resolve(process.cwd(), "components/social-map-screen.tsx"), "utf8");
 const helperSource = readFileSync(resolve(process.cwd(), "lib/friend-checkins.ts"), "utf8");
+const pureSource = readFileSync(resolve(process.cwd(), "lib/map-hotspots.ts"), "utf8");
 
 describe("Mapa: Haversine y zona caliente 25 m", () => {
   it("mide distancia real en metros con Haversine", () => {
@@ -40,14 +41,15 @@ describe("Mapa: Haversine y zona caliente 25 m", () => {
     expect(mapSource).toContain("displayHotZoneCount > 2");
     expect(mapSource).toContain("{displayHotZoneCount} Brindis");
     expect(mapSource).toContain('fillColor="rgba(239, 68, 68, 0.18)"');
-    expect(helperSource).toContain("haversineMeters");
-    expect(helperSource).toContain("HOT_ZONE_RADIUS_METERS = 25");
+    expect(helperSource).toContain("computeHotZoneCluster");
+    expect(pureSource).toContain("HOT_ZONE_RADIUS_METERS = 25");
+    expect(pureSource).toContain("haversineMeters");
   });
 });
 
 describe("Mapa: marcadores de Brindis", () => {
   it("filtra marcadores inválidos y excluye al usuario actual", () => {
-    const markers: FriendCheckinMarker[] = [
+    const markers: FriendCheckinMarkerLike[] = [
       { id: 1, userId: "u1", name: "Ana", venueName: "Bar A", latitude: 10, longitude: -66, createdAt: "2026-01-01" },
       { id: 2, userId: "me", name: "Yo", venueName: "Bar B", latitude: 10.1, longitude: -66.1, createdAt: "2026-01-01" },
       { id: 3, userId: "u3", name: "Luis", venueName: "Bar C", latitude: Number.NaN, longitude: -66, createdAt: "2026-01-01" },
