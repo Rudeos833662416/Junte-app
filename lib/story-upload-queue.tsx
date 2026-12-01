@@ -9,7 +9,9 @@ export type StoryUploadJobInput = {
   mimeType: string;
   type: "image" | "video";
   caption: string;
-  privacy: "all_friends" | "close_friends" | "public";
+  privacy: import("./story-privacy-settings").StoryPrivacyMode | "all_friends" | "close_friends" | "public";
+  excludedUserIds?: string[];
+  includedUserIds?: string[];
   trimStart?: number;
   trimEnd?: number | null;
   isMuted?: boolean;
