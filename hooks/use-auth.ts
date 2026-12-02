@@ -1,38 +1,13 @@
+import { mapUser, reuseUserIfUnchanged, type SocialUser } from "@/lib/auth-user";
 import { supabase } from "@/lib/supabase";
-import type { Session, User as SupabaseUser } from "@supabase/supabase-js";
+import type { Session } from "@supabase/supabase-js";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-export type SocialUser = {
-  id: string;
-  openId: string;
-  name: string;
-  email: string;
-  loginMethod: "email" | "oauth";
-  lastSignedIn: Date;
-};
+export type { SocialUser } from "@/lib/auth-user";
 
 type UseAuthOptions = {
   autoFetch?: boolean;
 };
-
-function mapUser(user: SupabaseUser, session?: Session | null): SocialUser {
-  const metadata = user.user_metadata ?? {};
-  const email = user.email ?? "";
-  const displayName =
-    (typeof metadata.full_name === "string" && metadata.full_name) ||
-    (typeof metadata.name === "string" && metadata.name) ||
-    email.split("@")[0] ||
-    "Usuario";
-
-  return {
-    id: user.id,
-    openId: user.id,
-    name: displayName,
-    email,
-    loginMethod: metadata.provider && metadata.provider !== "email" ? "oauth" : "email",
-    lastSignedIn: new Date(session?.user.last_sign_in_at ?? user.last_sign_in_at ?? Date.now()),
-  };
-}
 
 export function useAuth(options?: UseAuthOptions) {
   const { autoFetch = true } = options ?? {};
@@ -41,7 +16,9 @@ export function useAuth(options?: UseAuthOptions) {
   const [error, setError] = useState<Error | null>(null);
 
   const applySession = useCallback((session: Session | null) => {
-    setUser(session?.user ? mapUser(session.user, session) : null);
+    setUser((previous) =>
+      reuseUserIfUnchanged(previous, session?.user ? mapUser(session.user, session) : null),
+    );
   }, []);
 
   const refresh = useCallback(async () => {

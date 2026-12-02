@@ -16,6 +16,7 @@ import {
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { ScreenContainer } from "@/components/screen-container";
 import { useAuth } from "@/hooks/use-auth";
+import { useAppRefresh } from "@/lib/app-refresh";
 import { useColors } from "@/hooks/use-colors";
 import { supabase } from "@/lib/supabase";
 import { Image } from "expo-image";
@@ -47,7 +48,6 @@ import { SwipeableMessageBubble } from "@/components/swipeable-message-bubble";
 import { VoiceRecordGestureButton } from "@/components/voice-record-gesture-button";
 import {
   formatChatDateLabel,
-  getCachedConversation,
   getCachedMessagesSync,
   getDraft,
   getNewestMessageTimestamp,
@@ -61,6 +61,7 @@ import {
 } from "@/lib/chat-store";
 import { getChatMessageActionPolicy } from "@/lib/chat-message-actions-policy";
 import { AVATAR_CACHE_POLICY, avatarSource } from "@/lib/avatar-cache";
+import { subscribeNetworkState } from "@/lib/network-state";
 
 const MAX_VOICE_DURATION_MS = 15 * 60 * 1000;
 
@@ -125,6 +126,7 @@ function countMessageReactions(reactions?: Record<string, string>) {
 export default function ChatScreen() {
   const colors = useColors();
   const { user } = useAuth({ autoFetch: true });
+  const { revision } = useAppRefresh();
   const { id: otherIdParam, name: routeName, avatarUrl: routeAvatar } = useLocalSearchParams<{ id: string; name?: string; avatarUrl?: string }>();
   const otherId = Array.isArray(otherIdParam) ? otherIdParam[0] : otherIdParam;
   const initialName = Array.isArray(routeName) ? routeName[0] : routeName;
@@ -141,7 +143,6 @@ export default function ChatScreen() {
   const [loading, setLoading] = useState(() => !otherId || getCachedMessagesSync(otherId).length === 0);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [hasMoreMessages, setHasMoreMessages] = useState(true);
-  const [sending, setSending] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [isOtherTyping, setIsOtherTyping] = useState(false);
   const [isOtherOnline, setIsOtherOnline] = useState(false);
@@ -169,21 +170,16 @@ export default function ChatScreen() {
       });
   };
 
-  useEffect(() => {
-    void requestRecordingPermissionsAsync()
-      .then((res) => {
-        micPermissionGrantedRef.current = Boolean(res?.granted);
-      })
-      .catch(() => undefined);
-  }, []);
   const [replyTarget, setReplyTarget] = useState<Message | null>(null);
   const [actionsMessage, setActionsMessage] = useState<Message | null>(null);
   const [quickCameraVisible, setQuickCameraVisible] = useState(false);
+  const [attachmentSheetVisible, setAttachmentSheetVisible] = useState(false);
   const [videoEditor, setVideoEditor] = useState<{ asset: QuickCameraAsset; durationMs: number } | null>(null);
   const chatMedia = useChatMedia();
   const [viewer, setViewer] = useState<{ uri: string; kind: "image" | "video"; trimStartMs?: number | null; trimEndMs?: number | null; muted?: boolean; overlayText?: string | null } | null>(null);
   const [keyboardHeight, setKeyboardHeight] = useState(0);
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
+  const loadMessagesRef = useRef<() => Promise<void>>(async () => undefined);
   const listRef = useRef<FlatList<Message>>(null);
   const replyPreviewOpacity = useRef(new Animated.Value(0)).current;
   const replyPreviewTranslateY = useRef(new Animated.Value(8)).current;
@@ -216,10 +212,6 @@ export default function ChatScreen() {
       return false;
     }
   }, [recorder]);
-
-  useEffect(() => {
-    void warmupRecorder();
-  }, [warmupRecorder]);
 
   useEffect(() => {
     isRecordingRef.current = Boolean(recorderState.isRecording);
@@ -280,15 +272,16 @@ export default function ChatScreen() {
     if (!hasCache) setLoading(true);
     else setLoading(false);
     setLoadError(null);
+    markInboxConversationRead(otherId);
     try {
       const newestLocal = getNewestMessageTimestamp(cached);
       let query = supabase
         .from("direct_messages")
-        .select("id, sender_id, recipient_id, body, created_at, read_at, client_message_id, story_id, kind, audio_path, media_path, media_type, duration_ms, reply_to_message_id, edited_at, deleted_at, reactions, location_payload, trim_start_ms, trim_end_ms, is_muted, overlay_text")
+        .select("id, sender_id, recipient_id, body, created_at, updated_at, read_at, client_message_id, story_id, kind, audio_path, media_path, media_type, duration_ms, reply_to_message_id, edited_at, deleted_at, reactions, location_payload, trim_start_ms, trim_end_ms, is_muted, overlay_text")
         .or(`and(sender_id.eq.${user.id},recipient_id.eq.${otherId}),and(sender_id.eq.${otherId},recipient_id.eq.${user.id})`)
         .order("created_at", { ascending: false });
       if (hasCache && newestLocal) {
-        query = query.gte("created_at", newestLocal).limit(40);
+        query = query.gt("updated_at", newestLocal).limit(40);
       } else {
         query = query.limit(50);
       }
@@ -340,6 +333,23 @@ export default function ChatScreen() {
     }
   }, [initialAvatar, initialName, markMessageAsRead, otherId, user]);
 
+  loadMessagesRef.current = loadMessages;
+
+  useEffect(() => {
+    if (!user || !otherId) return;
+    let wasOffline = false;
+    return subscribeNetworkState((state) => {
+      if (state === "offline") {
+        wasOffline = true;
+        return;
+      }
+      if (state === "online" && wasOffline) {
+        wasOffline = false;
+        void loadMessagesRef.current();
+      }
+    });
+  }, [otherId, user]);
+
   const loadOlderMessages = useCallback(async () => {
     if (!user || !otherId || loadingOlder || !hasMoreMessages || messages.length === 0) return;
     const oldestCreatedAt = messages[messages.length - 1]?.created_at;
@@ -380,6 +390,10 @@ export default function ChatScreen() {
     });
   }, [otherId, user?.id]);
 
+  useEffect(() => {
+    if (revision > 0) void loadMessages();
+  }, [loadMessages, revision]);
+
   useFocusEffect(
     useCallback(() => {
       setActiveChatId(otherId ?? null);
@@ -391,6 +405,7 @@ export default function ChatScreen() {
   useEffect(() => {
     if (!user || !otherId) return;
     const channel = supabase.channel(`direct-messages-${user.id}-${otherId}`);
+    let hasSubscribed = false;
     const isCurrentChatRow = (row: Message) =>
       (row.sender_id === user.id && row.recipient_id === otherId) ||
       (row.sender_id === otherId && row.recipient_id === user.id);
@@ -414,7 +429,11 @@ export default function ChatScreen() {
     });
     channel.on("postgres_changes", { event: "UPDATE", schema: "public", table: "direct_messages", filter: `recipient_id=eq.${user.id}` }, (payload) => void upsertRow(payload.new as Message));
     channel.on("postgres_changes", { event: "UPDATE", schema: "public", table: "direct_messages", filter: `sender_id=eq.${user.id}` }, (payload) => void upsertRow(payload.new as Message));
-    channel.subscribe();
+    channel.subscribe((status) => {
+      if (status !== "SUBSCRIBED") return;
+      if (hasSubscribed) void loadMessagesRef.current();
+      hasSubscribed = true;
+    });
     return () => {
       void supabase.removeChannel(channel);
     };
@@ -469,13 +488,12 @@ export default function ChatScreen() {
   };
 
   const sendLocationMessage = async () => {
-    if (!user || !otherId || sending) return;
+    if (!user || !otherId) return;
     const permission = await Location.requestForegroundPermissionsAsync();
     if (!permission.granted) {
       Alert.alert("Permiso de ubicación", "Activa la ubicación para compartir tu local actual.");
       return;
     }
-    setSending(true);
     try {
       const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
       const { data: nearby } = await supabase.rpc("find_pin_at_toast", {
@@ -512,8 +530,6 @@ export default function ChatScreen() {
       }
     } catch (error) {
       Alert.alert("No se pudo compartir la ubicación", friendlyChatError(error as { code?: string; message?: string }));
-    } finally {
-      setSending(false);
     }
   };
 
@@ -990,7 +1006,7 @@ export default function ChatScreen() {
 
   const sendMessage = async () => {
     const body = draft.trim();
-    if (!user || !otherId || !body || sending) return;
+    if (!user || !otherId || !body) return;
     const clientMessageId = newClientMessageId();
     const replyingTo = replyTarget;
     const optimistic: Message = {
@@ -1009,7 +1025,6 @@ export default function ChatScreen() {
     setDraftState("");
     clearDraft(otherId);
     setReplyTarget(null);
-    setSending(true);
     setMessages((current) => {
       const next = [optimistic, ...current];
       setCachedConversation(otherId, next);
@@ -1027,7 +1042,6 @@ export default function ChatScreen() {
       })
       .select("id, sender_id, recipient_id, body, created_at, read_at, client_message_id, story_id, kind, audio_path, media_path, media_type, duration_ms, reply_to_message_id, edited_at, deleted_at, reactions, location_payload, trim_start_ms, trim_end_ms, is_muted, overlay_text")
       .single();
-    setSending(false);
     if (error) {
       if (error.code === "23505") {
         await textMutationQueue?.rollback(clientMessageId);
@@ -1302,16 +1316,8 @@ export default function ChatScreen() {
           ) : null}
           <View className="flex-row items-end gap-2">
             <Pressable
-              onPress={() =>
-                Alert.alert("Adjuntar", undefined, [
-                  { text: "Galería (Foto o Vídeo)", onPress: () => void chatMedia.pickMedia("library") },
-                  { text: "Cámara", onPress: () => void chatMedia.pickMedia("camera") },
-                  { text: "Cámara rápida", onPress: () => setQuickCameraVisible(true) },
-                  { text: "Compartir ubicación/local", onPress: () => void sendLocationMessage() },
-                  { text: "Cancelar", style: "cancel" },
-                ])
-              }
-              disabled={sending || voiceSending || chatMedia.uploading}
+              onPress={() => setAttachmentSheetVisible(true)}
+              disabled={voiceSending || chatMedia.uploading}
               accessibilityRole="button"
               accessibilityLabel="Adjuntar foto o vídeo"
               style={{ width: 44, height: 48, alignItems: "center", justifyContent: "center" }}
@@ -1338,15 +1344,29 @@ export default function ChatScreen() {
               onReleaseSend={() => void stopAndSendVoiceRecording()}
               onCancel={() => { setVoiceUiActive(false);  triggerHaptic(Haptics.ImpactFeedbackStyle.Light); void cancelVoiceRecording(); }}
               onLock={() => { triggerHaptic(Haptics.ImpactFeedbackStyle.Medium); setVoiceLocked(true); }}
-              disabled={sending || voiceSending}
+              disabled={voiceSending}
               accessibilityLabel={draft.trim() ? "Enviar mensaje" : recorderState.isRecording ? "Soltar para enviar nota de voz; desliza a la izquierda para cancelar o arriba para bloquear" : "Mantén presionado para grabar nota de voz"}
-              style={({ pressed }) => ({ borderRadius: 18, backgroundColor: colors.primary, width: (recorderState.isRecording || voiceUiActive) && !voiceLocked ? 54 : 48, height: (recorderState.isRecording || voiceUiActive) && !voiceLocked ? 54 : 48, alignItems: "center", justifyContent: "center", opacity: pressed || sending || voiceSending ? 0.72 : 1 })}
+              style={({ pressed }) => ({ borderRadius: 18, backgroundColor: colors.primary, width: (recorderState.isRecording || voiceUiActive) && !voiceLocked ? 54 : 48, height: (recorderState.isRecording || voiceUiActive) && !voiceLocked ? 54 : 48, alignItems: "center", justifyContent: "center", opacity: pressed || voiceSending ? 0.72 : 1 })}
             >
               <MaterialIcons name={draft.trim() || voiceLocked ? "send" : recorderState.isRecording ? "mic" : "mic"} size={21} color={colors.background} />
             </VoiceRecordGestureButton>
           </View>
         </View>
       </KeyboardAvoidingView>
+      <Modal visible={attachmentSheetVisible} transparent animationType="slide" onRequestClose={() => setAttachmentSheetVisible(false)}>
+        <Pressable onPress={() => setAttachmentSheetVisible(false)} style={{ flex: 1, justifyContent: "flex-end", backgroundColor: "rgba(0,0,0,0.55)" }}>
+          <Pressable onPress={(event) => event.stopPropagation()} style={{ padding: 18, paddingBottom: Math.max(insets.bottom, 12) + 8, borderTopLeftRadius: 26, borderTopRightRadius: 26, backgroundColor: colors.surface }}>
+            <Text style={{ color: colors.foreground, fontSize: 17, fontWeight: "800", marginBottom: 10 }}>Adjuntar</Text>
+            {[
+              ["photo-library", "Galería (Foto o vídeo)", () => void chatMedia.pickMedia("library")],
+              ["photo-camera", "Cámara", () => void chatMedia.pickMedia("camera")],
+              ["camera-alt", "Cámara rápida", () => setQuickCameraVisible(true)],
+              ["location-on", "Compartir ubicación/local", () => void sendLocationMessage()],
+              ["close", "Cancelar", () => undefined],
+            ].map(([icon, label, action]) => <Pressable key={label as string} onPress={() => { setAttachmentSheetVisible(false); (action as () => void)(); }} style={{ minHeight: 52, flexDirection: "row", alignItems: "center", gap: 14 }}><MaterialIcons name={icon as "close"} size={23} color={colors.primary} /><Text style={{ color: colors.foreground, fontSize: 15, fontWeight: "600" }}>{label as string}</Text></Pressable>)}
+          </Pressable>
+        </Pressable>
+      </Modal>
       <ChatQuickCamera visible={quickCameraVisible} onClose={() => setQuickCameraVisible(false)} onPick={handleQuickCameraAsset} />
       {videoEditor ? <StoryVideoEditor visible uri={videoEditor.asset.uri} durationMs={videoEditor.durationMs} fileSizeBytes={videoEditor.asset.fileSize} onCancel={() => setVideoEditor(null)} onPublish={publishEditedVideo} /> : null}
       {actionsMessage ? <ChatMessageActions

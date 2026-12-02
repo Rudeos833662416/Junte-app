@@ -1,5 +1,5 @@
 import { Platform } from "react-native";
-import { compressImageForUpload, uploadUriToStorage, verifyPublicStorageUrl } from "@/lib/media-upload";
+import { compressImageForUpload, uploadUriToStorage } from "@/lib/media-upload";
 import { supabase } from "@/lib/supabase";
 import type { StoryUploadJob } from "@/lib/story-upload-queue";
 
@@ -86,11 +86,13 @@ export async function processStoryUpload(job: StoryUploadJob, onProgress: (progr
   onProgress(0.85);
   const path = `${job.userId}/${job.id}.${ext}`;
   await uploadUriToStorage("stories", path, finalUri, mimeType);
-  const mediaUrl = await verifyPublicStorageUrl("stories", path, job.type);
+  const { data: publicData } = supabase.storage.from("stories").getPublicUrl(path);
+  const mediaUrl = publicData.publicUrl;
   const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
   const { normalizeStoryPrivacyMode, storyVisibilityFromPrivacy } = await import("./story-privacy-settings");
   const mode = normalizeStoryPrivacyMode(job.privacy);
-  const { error } = await supabase.from("stories").insert({
+  const { error } = await supabase.from("stories").upsert({
+    client_id: job.id,
     user_id: job.userId,
     media_url: mediaUrl,
     media_type: job.type,
@@ -104,6 +106,6 @@ export async function processStoryUpload(job: StoryUploadJob, onProgress: (progr
     is_muted: job.type === "video" ? Boolean(job.isMuted) : false,
     text_content: job.overlayText?.trim() || null,
     expires_at: expiresAt,
-  });
+  }, { onConflict: "user_id,client_id", ignoreDuplicates: true });
   if (error) throw error;
 }

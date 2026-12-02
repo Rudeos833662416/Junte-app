@@ -19,7 +19,7 @@ export function PermissionsOnboarding() {
     void AsyncStorage.getItem(`${KEY}:${user.id}`).then((value) => {
       if (!value) setVisible(true);
     });
-  }, [user?.id]);
+  }, [user]);
 
   const dismiss = async () => {
     if (!user || isProcessing) return;

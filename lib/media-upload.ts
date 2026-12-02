@@ -23,10 +23,9 @@ const inFlightDownloads = new Map<string, Promise<string | null>>();
 
 export async function compressImageForUpload(uri: string, kind: ImageUploadKind = "generic"): Promise<{ uri: string; mimeType: "image/jpeg" }> {
   const { maxWidth, quality } = IMAGE_LIMITS[kind];
-  const result = await ImageManipulator.manipulateAsync(uri, [{ resize: { width: maxWidth } }], {
-    compress: quality,
-    format: ImageManipulator.SaveFormat.JPEG,
-  });
+  const context = ImageManipulator.ImageManipulator.manipulate(uri).resize({ width: maxWidth });
+  const image = await context.renderAsync();
+  const result = await image.saveAsync({ compress: quality, format: ImageManipulator.SaveFormat.JPEG });
   return { uri: result.uri, mimeType: "image/jpeg" };
 }
 
@@ -61,13 +60,12 @@ async function uploadWithExpoFetch(bucket: string, path: string, uri: string, mi
   const uploadUrl = `${SUPABASE_URL.replace(/\/$/, "")}/storage/v1/object/${encodeURIComponent(bucket)}/${encodedPath}`;
   const response = await expoFetch(uploadUrl, { method: "POST", headers: { Authorization: `Bearer ${accessToken}`, apikey: SUPABASE_ANON_KEY, "Content-Type": mimeType, "Cache-Control": STORAGE_CACHE_CONTROL, "x-upsert": "false" }, body: file });
   const body = await response.text();
-  if (!response.ok) {
+  if (!response.ok && response.status !== 409) {
     let detail = "";
     try { const parsed = JSON.parse(body || "{}"); detail = parsed.message || parsed.error || parsed.statusCode || ""; } catch { detail = body.slice(0, 180); }
     throw new Error(`Storage rechazó el archivo (${response.status})${detail ? `: ${detail}` : ". Revisa los permisos del bucket."}`);
   }
-  if (!body) throw new Error("Storage aceptó la subida, pero no devolvió confirmación del archivo.");
-  return body;
+  return body || "{}";
 }
 
 export async function uploadUriToStorage(bucket: string, path: string, uri: string, mimeType: string) {
@@ -76,7 +74,7 @@ export async function uploadUriToStorage(bucket: string, path: string, uri: stri
     if (!response.ok) throw new Error("No se pudo leer el archivo seleccionado.");
     const blob = await response.blob();
     const result = await supabase.storage.from(bucket).upload(path, blob, { contentType: mimeType, cacheControl: STORAGE_CACHE_CONTROL, upsert: false });
-    if (result.error) throw result.error;
+    if (result.error && (result.error as { status?: number }).status !== 409) throw result.error;
     return result;
   }
   const { data: sessionData, error: sessionError } = await supabase.auth.getSession();

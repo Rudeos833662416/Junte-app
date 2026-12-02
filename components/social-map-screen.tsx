@@ -61,9 +61,6 @@ export function SocialMapScreen({ useGoogleProvider = false }: SocialMapScreenPr
   const [visibleRegion, setVisibleRegion] = useState<Region | null>(null);
   const [isActive, setIsActive] = useState(false);
   const [friendMarkers, setFriendMarkers] = useState<FriendCheckinMarker[]>([]);
-  const [hotZoneCount, setHotZoneCount] = useState(0);
-  const [hotZoneRadius, setHotZoneRadius] = useState(50);
-  const [hotZoneCenter, setHotZoneCenter] = useState<Coordinates | null>(null);
   const [topVenues, setTopVenues] = useState<TopVenueMarker[]>([]);
   const [venues, setVenues] = useState<MapVenue[]>([]);
   const [selectedVenue, setSelectedVenue] = useState<MapVenue | null>(null);
@@ -119,13 +116,26 @@ export function SocialMapScreen({ useGoogleProvider = false }: SocialMapScreenPr
       const parsed = cachedRaw ? JSON.parse(cachedRaw) as unknown : [];
       if (Array.isArray(parsed)) cachedVenues = parsed as MapVenue[];
     } catch { /* El snapshot corrupto se descarta. */ }
-    const mergedById = new Map(cachedVenues.map((venue) => [venue.id, venue]));
-    nextVenues.forEach((venue) => mergedById.set(venue.id, venue));
-    const mergedVenues = [...mergedById.values()].slice(-500);
-    setVenues(mergedVenues);
-    void AsyncStorage.setItem(cacheKey, JSON.stringify(mergedVenues)).catch(() => undefined);
+    const cachedById = new Map(cachedVenues.map((venue) => [venue.id, venue]));
+    const serverIds = new Set(nextVenues.map((venue) => venue.id));
+    const currentRegion = visibleRegion ?? (coordinates ? mapRegionFor(coordinates) : null);
+    const isInside = (venue: MapVenue) => {
+      if (!currentRegion) return true;
+      const latRadius = Math.max(currentRegion.latitudeDelta / 2, 0.01);
+      const lngRadius = Math.max(currentRegion.longitudeDelta / 2, 0.01);
+      return venue.latitude >= currentRegion.latitude - latRadius && venue.latitude <= currentRegion.latitude + latRadius && venue.longitude >= currentRegion.longitude - lngRadius && venue.longitude <= currentRegion.longitude + lngRadius;
+    };
+    const mergedVenues = [...cachedById.values()].filter((venue) => !isInside(venue) || serverIds.has(venue.id));
+    for (const venue of nextVenues) {
+      const index = mergedVenues.findIndex((item) => item.id === venue.id);
+      if (index >= 0) mergedVenues[index] = venue;
+      else mergedVenues.push(venue);
+    }
+    const signature = (items: MapVenue[]) => items.map((item) => `${item.id}:${item.category}`).join("|");
+    if (signature(venues) !== signature(mergedVenues)) setVenues(mergedVenues);
+    void AsyncStorage.setItem(cacheKey, JSON.stringify(mergedVenues.slice(-500))).catch(() => undefined);
     return true;
-  }, [coordinates, mapVenueFromRow, visibleRegion]);
+  }, [coordinates, mapVenueFromRow, venues, visibleRegion]);
   const visibleVenues = useMemo(() => filterMapVenues(venues, category), [category, venues]);
 
   useEffect(() => {
@@ -142,17 +152,16 @@ export function SocialMapScreen({ useGoogleProvider = false }: SocialMapScreenPr
   const loadFriendMarkers = useCallback(async () => {
     if (!user) {
       setFriendMarkers([]);
-      setHotZoneCount(0);
-      setHotZoneCenter(null);
       return;
     }
     try {
       const activity = await fetchMapActivity();
       const nextMarkers = filterFriendBrindisMarkers(activity.markers, { excludeUserId: user.id });
-      setFriendMarkers(nextMarkers);
-      setHotZoneCount(activity.hotZoneCount);
-      setHotZoneRadius(activity.hotZoneRadius);
-      setHotZoneCenter(activity.center);
+      setFriendMarkers((current) => {
+        const currentSignature = current.map((marker) => `${marker.userId}:${marker.latitude}:${marker.longitude}:${marker.venueName}:${marker.createdAt}`).join("|");
+        const nextSignature = nextMarkers.map((marker) => `${marker.userId}:${marker.latitude}:${marker.longitude}:${marker.venueName}:${marker.createdAt}`).join("|");
+        return currentSignature === nextSignature ? current : nextMarkers;
+      });
     } catch (error) {
       console.warn("Friend markers unavailable:", error);
     }
@@ -208,8 +217,8 @@ export function SocialMapScreen({ useGoogleProvider = false }: SocialMapScreenPr
   }, [scheduleCheckinRefresh, user?.id]);
 
   useEffect(() => {
-    if (revision > 0) void refreshMap();
-  }, [refreshMap, revision]);
+    if (revision > 0) void refreshMapRef.current();
+  }, [revision]);
 
   useEffect(() => {
     if (!visibleRegion) return;

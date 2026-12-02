@@ -9,6 +9,7 @@ const friends = readFileSync(resolve(root, "app/(tabs)/friends.tsx"), "utf8");
 const profile = readFileSync(resolve(root, "app/profile/[id].tsx"), "utf8");
 const drinkCircle = readFileSync(resolve(root, "components/drink-circle.tsx"), "utf8");
 const videoCache = readFileSync(resolve(root, "lib/video-cache.ts"), "utf8");
+const mediaCache = readFileSync(resolve(root, "lib/media-cache.ts"), "utf8");
 const collageAdmin = readFileSync(resolve(root, "components/home-collage-admin.tsx"), "utf8");
 const eventsAdmin = readFileSync(resolve(root, "lib/events-admin.ts"), "utf8");
 
@@ -72,7 +73,7 @@ describe("mejoras confirmadas en la grabación", () => {
 		it("conserva identidad y reproducción al repetir un vídeo", () => {
 			expect(stories).toContain("const resolvedVideoCache = new Map<string, string>()");
 			expect(stories).toContain("resolvedVideoCache.get(uri) ?? uri");
-			expect(stories).toContain("resolvedVideoCache.set(url, resolved)");
+			expect(stories).toContain("resolvedVideoCache.set(uri, resolved)");
 			expect(stories).toContain("const [selfAvatarUrl, setSelfAvatarUrl]");
 			expect(stories).toContain("avatarUrl: selfAvatarUrl");
 			expect(stories).toContain('top: 115');
@@ -109,11 +110,14 @@ describe("mejoras confirmadas en la grabación", () => {
 			expect(stories).toContain("resolvedVideoCache.has(activeStory.media_url)");
 			});
 
-				it("espera la descarga de vídeo y reproduce desde el archivo local cuando está listo", () => {
-					expect(videoCache).toContain("return pending");
+				it("no bloquea la reproducción: usa el archivo local si existe y descarga en segundo plano de forma atómica", () => {
+					expect(videoCache).toContain("void downloadIntoCache");
+					expect(videoCache).not.toContain("return pending");
 					expect(videoCache).toContain("return remoteUrl;");
 					expect(videoCache).toContain("cacheKey?: string");
 					expect(videoCache).toContain("parsed.search = \"\"");
+					expect(mediaCache).toContain(".part");
+					expect(mediaCache).toContain("result.status >= 200 && result.status < 300");
 				});
 
 			it("comprime imágenes administrativas antes de subirlas a Storage", () => {
@@ -123,7 +127,7 @@ describe("mejoras confirmadas en la grabación", () => {
 
 			it("limita la precarga de Estados para no descargar grupos completos", () => {
 				expect(stories).toContain("MAX_PREFETCH_IMAGES = 12");
-				expect(stories).toContain("MAX_PREFETCH_VIDEOS = 2");
+				expect(stories).not.toContain("videosToWarm");
 			});
 
 		it("cierra el visor al perder foco y consume el deep link una sola vez", () => {

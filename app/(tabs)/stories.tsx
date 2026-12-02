@@ -36,7 +36,6 @@ type SelectedMedia = {
 const MAX_STORY_VIDEO_BYTES = 45_000_000;
 const MAX_STORY_DURATION_SECONDS = 90;
 const MAX_PREFETCH_IMAGES = 12;
-const MAX_PREFETCH_VIDEOS = 2;
 const TEXT_STORY_BACKGROUNDS = ["#FF6B00", "#1E88E5", "#8E24AA", "#00897B", "#D81B60", "#212121"];
 const TEXT_STORY_FONTS = ["System", "serif", "monospace"];
 const resolvedVideoCache = new Map<string, string>();
@@ -197,12 +196,27 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
   const [loadError, setLoadError] = useState<string | null>(null);
   const { jobs, enqueue, retry } = useStoryUploadQueue();
   const userUploadJobs = useMemo(() => jobs.filter((job) => job.userId === user?.id), [jobs, user?.id]);
+  const optimisticJobIdsRef = useRef(new Map<number, string>());
   const activeUpload = userUploadJobs.find((job) => job.status === "queued" || job.status === "uploading");
   const failedUpload = userUploadJobs.find((job) => job.status === "failed");
   const isUploading = Boolean(activeUpload);
   const uploadMessage = activeUpload
     ? `${activeUpload.status === "queued" ? "En cola" : "Subiendo"}… ${Math.round(activeUpload.progress * 100)}%`
     : null;
+
+  useEffect(() => {
+    const failedJobIds = new Set(userUploadJobs.filter((job) => job.status === "failed").map((job) => job.id));
+    if (failedJobIds.size === 0) return;
+    const failedStoryIds = new Set<number>();
+    optimisticJobIdsRef.current.forEach((jobId, storyId) => {
+      if (failedJobIds.has(jobId)) failedStoryIds.add(storyId);
+    });
+    if (failedStoryIds.size === 0) return;
+    setOptimisticStories((previous) => previous.filter((story) => !failedStoryIds.has(story.id)));
+    setGroupedStories((previous) => previous
+      .map((group) => group.isSelf ? { ...group, stories: group.stories.filter((story) => !failedStoryIds.has(story.id)) } : group)
+      .filter((group) => !group.isSelf || group.stories.length > 0));
+  }, [userUploadJobs]);
 
   const [selectedMedia, setSelectedMedia] = useState<SelectedMedia | null>(null);
   const [videoEditor, setVideoEditor] = useState<{
@@ -245,6 +259,7 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
   const lastTapAtRef = useRef<number | null>(null);
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const profileTransition = useRef(new Animated.Value(0)).current;
+  const storyProgressAnimation = useRef(new Animated.Value(0)).current;
   const viewerSheetTouchStartY = useRef<number | null>(null);
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fetchInFlightRef = useRef(false);
@@ -396,7 +411,6 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
     try {
       setLoadError(null);
       if (!hasLoadedStoriesOnce.current) setIsLoading(true);
-      await supabase.rpc("purge_expired_stories");
       const { data, error } = await supabase
         .from("stories")
         .select("id, user_id, media_url, media_type, audio_url, audio_name, music_title, caption, visibility, privacy, excluded_user_ids, included_user_ids, created_at, expires_at, text_content, text_background_color, text_font_family, trim_start_sec, trim_end_sec, is_muted")
@@ -484,20 +498,12 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
       setOptimisticStories((previous) => previous.length === pendingOptimistic.length && previous.every((item, index) => item.id === pendingOptimistic[index]?.id) ? previous : pendingOptimistic);
       setCachedStoryGroups(groups);
       setGroupedStories(groups);
-      const urlsToPrefetch = [...new Set(groups.flatMap((group) => group.stories.map((story) => story.media_url).filter((url): url is string => Boolean(url))))].slice(0, MAX_PREFETCH_IMAGES);
+      const urlsToPrefetch = [...new Set(groups.flatMap((group) => group.stories.filter((story) => story.media_type === "image").map((story) => story.media_url).filter((url): url is string => Boolean(url))))].slice(0, MAX_PREFETCH_IMAGES);
       const imageUrlsToPrefetch = urlsToPrefetch.filter((url) => !prefetchedStoryMediaRef.current.has(url));
       void Promise.all(imageUrlsToPrefetch.map(async (url) => {
-        const ready = await RNImage.prefetch(url).catch(() => false);
+        const ready = await ExpoImage.prefetch(url, "memory-disk").catch(() => false);
         if (ready) prefetchedStoryMediaRef.current.add(url);
         return ready;
-      }));
-      const videosToWarm = [...new Set(groups.flatMap((group) => group.stories.filter((story) => story.media_type === "video").map((story) => story.media_url).filter((url): url is string => Boolean(url))))].slice(0, MAX_PREFETCH_VIDEOS);
-      const videosToWarmNow = videosToWarm.filter((url) => !prefetchedStoryMediaRef.current.has(url));
-      void Promise.all(videosToWarmNow.map(async (url) => {
-        const resolved = await resolveCachedVideoUri(url).catch(() => url);
-        resolvedVideoCache.set(url, resolved);
-        prefetchedStoryMediaRef.current.add(url);
-        return resolved;
       }));
       const requestKey = `${requestedUserId ?? ""}:${requestedStoryId ?? ""}`;
       if ((requestedUserId || requestedStoryId) && requestedUserConsumedRef.current !== requestKey) {
@@ -568,7 +574,7 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
           try {
             const perm = await ImagePicker.requestCameraPermissionsAsync();
             if (!perm.granted) { Alert.alert("Permiso requerido", "Necesitamos acceso a la cámara."); return; }
-            const res = await ImagePicker.launchCameraAsync({ mediaTypes: ImagePicker.MediaTypeOptions.All, quality: 0.78, videoMaxDuration: MAX_STORY_DURATION_SECONDS });
+            const res = await ImagePicker.launchCameraAsync({ mediaTypes: ["images", "videos"], quality: 0.78, videoMaxDuration: MAX_STORY_DURATION_SECONDS });
             if (res.canceled || !res.assets[0]) return;
             const a = res.assets[0];
             if (a.type === "video") {
@@ -587,7 +593,7 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
   const pickMedia = async () => {
     try {
       const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ImagePicker.MediaTypeOptions.All,
+        mediaTypes: ["images", "videos"],
         allowsEditing: false,
         quality: 0.78,
         videoMaxDuration: MAX_STORY_DURATION_SECONDS,
@@ -660,7 +666,7 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
     setOptimisticStories((p) => [tempStory, ...p]);
     setVideoEditor(null);
     try {
-      await enqueue({
+      const job = await enqueue({
         userId: user.id,
         uri: media.uri,
         mimeType: media.mimeType,
@@ -674,6 +680,7 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
         isMuted: result.isMuted,
         overlayText: result.overlayText,
       });
+      optimisticJobIdsRef.current.set(tempStory.id, job.id);
     } catch {
       setOptimisticStories((p) => p.filter((s) => s.id !== tempStory.id));
       Alert.alert("No se pudo publicar", "No se pudo publicar el Estado. Inténtalo nuevamente.");
@@ -712,7 +719,7 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
     setSelectedMedia(null);
     setCaption("");
     try {
-      await enqueue({
+      const job = await enqueue({
         userId: user.id,
         uri: media.uri,
         mimeType: media.mimeType,
@@ -724,6 +731,7 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
         trimStart: media.type === "video" ? trimRange.start : 0,
         trimEnd: media.type === "video" ? trimRange.end : null,
       });
+      optimisticJobIdsRef.current.set(tempStory.id, job.id);
     } catch {
       setOptimisticStories((previous) => previous.filter((item) => item.id !== tempStory.id));
       setGroupedStories((previous) => previous
@@ -941,21 +949,20 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
     closeStoryViewer();
   }, [activeGroup?.isSelf, activeGroup?.stories.length, activeGroupIndex, activeStoryIndex, closeStoryViewer, groupedStories.length]);
 
-  // Viewer timer logic
+  // Viewer timer logic: Animated evita renders de React a 10 Hz.
   useEffect(() => {
+    storyProgressAnimation.stopAnimation();
+    storyProgressAnimation.setValue(0);
     if (activeGroupIndex === null || isPaused || showViewers || isStoryMediaLoading || activeStory?.media_type === "video") return;
-    const interval = setInterval(() => {
-      if (showViewers || isStoryMediaLoading) return;
-      setProgressTimer((prev) => {
-        if (prev >= 1) {
-          advanceActiveStory();
-          return 0;
-        }
-        return prev + 0.02; // ~5 seconds per story item
-      });
-    }, 100);
-    return () => clearInterval(interval);
-  }, [activeGroupIndex, activeStory?.media_type, advanceActiveStory, isPaused, isStoryMediaLoading, showViewers]);
+    const animation = Animated.timing(storyProgressAnimation, { toValue: 1, duration: 5000, easing: Easing.linear, useNativeDriver: false });
+    animation.start(({ finished }) => {
+      if (finished && !isPaused && !showViewers) {
+        setProgressTimer(0);
+        advanceActiveStory();
+      }
+    });
+    return () => animation.stop();
+  }, [activeGroupIndex, activeStory?.id, activeStory?.media_type, advanceActiveStory, isPaused, isStoryMediaLoading, showViewers, storyProgressAnimation]);
 
   useEffect(() => {
     const storyId = activeStory?.id;
@@ -979,7 +986,7 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
       setViewedStoryIds((current) => new Set(current).add(storyId));
       void recordStoryView(storyId);
     }
-    void loadViewerCount(storyId);
+    if (activeGroup?.isSelf) void loadViewerCount(storyId);
     return () => {
       cancelled = true;
       if (loadingFallback) clearTimeout(loadingFallback);
@@ -1043,12 +1050,12 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
 
   useEffect(() => {
     const storyId = activeStory?.id;
-    if (!storyId || !user) return;
+    if (!storyId || !user || !activeGroup?.isSelf) return;
     const channel = supabase.channel(`story-view-count-${user.id}-${storyId}`)
       .on("postgres_changes", { event: "INSERT", schema: "public", table: "story_views", filter: `story_id=eq.${storyId}` }, () => void loadViewerCount(storyId))
       .subscribe();
     return () => { void supabase.removeChannel(channel); };
-  }, [activeStory?.id, loadViewerCount, user]);
+  }, [activeGroup?.isSelf, activeStory?.id, loadViewerCount, user]);
 
   const renderFriendGroup = (group: GroupedStoryUser, muted = false) => {
     const realIndex = groupedStories.findIndex((candidate) => candidate.userId === group.userId);

@@ -396,6 +396,7 @@ export type Database = {
       stories: {
         Row: {
           id: number
+          client_id: string | null
           user_id: string
           media_url: string | null
           media_type: string
@@ -421,6 +422,7 @@ export type Database = {
         }
         Insert: {
           id?: number
+          client_id?: string | null
           user_id: string
           media_url?: string | null
           media_type?: string
@@ -446,6 +448,7 @@ export type Database = {
         }
         Update: {
           id?: number
+          client_id?: string | null
           user_id?: string
           media_url?: string | null
           media_type?: string

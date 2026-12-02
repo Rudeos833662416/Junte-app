@@ -1,6 +1,4 @@
-import * as LegacyFileSystem from "expo-file-system/legacy";
-
-const inFlightDownloads = new Map<string, Promise<string>>();
+import { cachedFileIfValid, downloadIntoCache, ensureCacheDir } from "@/lib/media-cache";
 
 function stableCacheKey(remoteUrl: string, providedKey?: string) {
   if (providedKey?.trim()) return providedKey.trim();
@@ -25,38 +23,19 @@ function safeFileName(cacheKey: string, remoteUrl: string) {
 }
 
 /**
- * Devuelve URI local si el video ya está en caché; si no, dispara descarga
- * en segundo plano y reproduce desde la URL remota.
+ * Devuelve la URI local al instante si el vídeo ya está en caché; si no, devuelve la URL
+ * remota y descarga en segundo plano (atómica y con tope de tamaño/edad) para la próxima vez.
+ * Antes esperaba la descarga completa (hasta 45 MB) antes de empezar a reproducir.
  */
 export async function resolveCachedVideoUri(remoteUrl: string, cacheKey?: string): Promise<string> {
   if (!remoteUrl || remoteUrl.startsWith("file://")) return remoteUrl;
-  const base = LegacyFileSystem.cacheDirectory;
-  if (!base) return remoteUrl;
-  const stableKey = stableCacheKey(remoteUrl, cacheKey);
+  const dir = await ensureCacheDir("video-cache/");
+  if (!dir) return remoteUrl;
 
-  const dir = `${base}video-cache/`;
-  try {
-    await LegacyFileSystem.makeDirectoryAsync(dir, { intermediates: true });
-  } catch {
-    // ya existe
-  }
+  const local = `${dir}${safeFileName(stableCacheKey(remoteUrl, cacheKey), remoteUrl)}`;
+  const hit = await cachedFileIfValid(local);
+  if (hit) return hit;
 
-  const local = `${dir}${safeFileName(stableKey, remoteUrl)}`;
-  try {
-    const info = await LegacyFileSystem.getInfoAsync(local);
-    if (info.exists && (info.size ?? 0) > 0) return local;
-  } catch {
-    // seguir con remoto
-  }
-
-  const pending = inFlightDownloads.get(stableKey) ?? (() => {
-    const download = LegacyFileSystem.downloadAsync(remoteUrl, local)
-      .then((result) => (result.status >= 200 && result.status < 300 ? result.uri : remoteUrl))
-      .catch(() => remoteUrl)
-      .finally(() => inFlightDownloads.delete(stableKey));
-    inFlightDownloads.set(stableKey, download);
-    return download;
-  })();
-
-  return pending;
+  void downloadIntoCache(remoteUrl, local);
+  return remoteUrl;
 }

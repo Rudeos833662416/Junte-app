@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
   clearChatStore,
+  expireStalePendingMessages,
   formatChatDateLabel,
   getCachedInbox,
   getDraft,
@@ -31,6 +32,12 @@ describe("chat-store", () => {
     const next = mergeCachedMessage([pending], confirmed);
 
     expect(next).toEqual([confirmed]);
+  });
+
+  it("marca como fallido un pendiente hidratado con más de 30 segundos", () => {
+    const pending = { ...base, id: "local-1", client_message_id: "client-1", pending: true };
+    const result = expireStalePendingMessages([pending], new Date("2026-01-01T00:00:31.000Z").getTime());
+    expect(result[0]).toMatchObject({ pending: false, mutationStatus: "failed" });
   });
 
   it("inserta mensajes nuevos del más reciente al más antiguo", () => {

@@ -16,10 +16,10 @@ describe("Brindis activo y clustering", () => {
     expect(sqlSource).toContain("start_my_checkin");
   });
 
-  it("exige un mínimo de tres brindis dentro de 50 metros", () => {
+  it("exige un mínimo de tres brindis dentro del radio configurado", () => {
     expect(sqlSource).toContain("having count(b.id) >= 3");
     expect(sqlSource).toContain("<= 50");
-    expect(mapSource).toContain("setHotZoneRadius(activity.hotZoneRadius)");
+    expect(mapSource).toContain("displayHotZones.map");
   });
 
   it("permite pausa, doble toque y salto de diez segundos", () => {

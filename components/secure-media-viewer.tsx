@@ -5,7 +5,6 @@ import {
   PanResponder,
   Platform,
   ScrollView,
-  View,
   useWindowDimensions,
 } from "react-native";
 import { Image as ExpoImage } from "expo-image";

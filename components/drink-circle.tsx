@@ -5,9 +5,9 @@ import {
   Pressable,
   Text,
   View,
+  Platform,
 } from "react-native";
 import * as Haptics from "expo-haptics";
-import { Platform } from "react-native";
 import { useColors } from "@/hooks/use-colors";
 
 export type DrinkCategoryId = "cerveza" | "cocteles" | "whisky" | "licor" | "vino" | "sin_alcohol";

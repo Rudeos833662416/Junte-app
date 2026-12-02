@@ -25,10 +25,9 @@ type StorageReference = { bucket: string; path: string };
 async function prepareProfileImage(uri: string, kind: UploadKind) {
   const maxWidth = kind === "avatar" ? 320 : 1080;
   const quality = kind === "avatar" ? 0.75 : 0.78;
-  return ImageManipulator.manipulateAsync(uri, [{ resize: { width: maxWidth } }], {
-    compress: quality,
-    format: ImageManipulator.SaveFormat.JPEG,
-  });
+  const context = ImageManipulator.ImageManipulator.manipulate(uri).resize({ width: maxWidth });
+  const image = await context.renderAsync();
+  return image.saveAsync({ compress: quality, format: ImageManipulator.SaveFormat.JPEG });
 }
 
 function parseStorageReference(value: string | null): StorageReference | null {
@@ -143,7 +142,7 @@ export default function ProfileScreen() {
         return;
       }
       const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ImagePicker.MediaTypeOptions.Images,
+        mediaTypes: ["images"],
         allowsEditing: true,
         aspect: kind === "avatar" ? [1, 1] : [16, 9],
         quality: 0.82,

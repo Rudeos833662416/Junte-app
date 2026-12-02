@@ -45,6 +45,7 @@ type PersistedChatStore = {
 
 const STORAGE_PREFIX = "junta2:chat-store:v1:";
 const MAX_CACHED_MESSAGES = 50;
+const PENDING_MESSAGE_TTL_MS = 30_000;
 
 let activeScope: string | null = null;
 let hydrationGeneration = 0;
@@ -98,13 +99,23 @@ export async function hydrateChatStore(scope: string) {
     const drafts =
       parsed.drafts && typeof parsed.drafts === "object" && !Array.isArray(parsed.drafts) ? parsed.drafts : {};
     for (const [peerId, messages] of Object.entries(conversations)) {
-      if (Array.isArray(messages)) conversationCache.set(peerId, messages.slice(0, MAX_CACHED_MESSAGES));
+      if (Array.isArray(messages)) conversationCache.set(peerId, expireStalePendingMessages(messages).slice(0, MAX_CACHED_MESSAGES));
     }
     for (const [peerId, draft] of Object.entries(drafts)) {
       if (typeof draft === "string" && draft) draftsByPeerId.set(peerId, draft);
     }
     notifyInboxListeners();
   } catch { /* ignore */ }
+}
+
+export function expireStalePendingMessages(messages: CachedChatMessage[], now = Date.now()) {
+  return messages.map((message) => {
+    if (!message.pending) return message;
+    const age = now - new Date(message.created_at).getTime();
+    return age > PENDING_MESSAGE_TTL_MS
+      ? { ...message, pending: false, mutationStatus: "failed" as const }
+      : message;
+  });
 }
 
 export function getCachedInbox() { return inboxCache; }

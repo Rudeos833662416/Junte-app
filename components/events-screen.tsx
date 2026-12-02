@@ -22,7 +22,7 @@ import MaterialIcons from "@expo/vector-icons/MaterialIcons";
 import MaterialCommunityIcons from "@expo/vector-icons/MaterialCommunityIcons";
 import MapView, { Marker } from "react-native-maps";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -33,9 +33,7 @@ import {
   Text,
   TextInput,
   View,
-  LayoutAnimation,
   Platform,
-  UIManager,
   KeyboardAvoidingView,
   Keyboard,
   Linking,
@@ -46,13 +44,10 @@ import { useKeyboardInset } from "@/hooks/use-keyboard-inset";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Haptics from "expo-haptics";
 
-if (Platform.OS === "android" && UIManager.setLayoutAnimationEnabledExperimental) {
-  UIManager.setLayoutAnimationEnabledExperimental(true);
-}
-
 const EDIT_WINDOW_MS = 10 * 60 * 1000;
 const CARD_W = 268;
 const CARD_GAP = 12;
+const EVENTS_VIEWABILITY_CONFIG = { itemVisiblePercentThreshold: 55 };
 
 function canEditComment(createdAt: string) {
   return Date.now() - new Date(createdAt).getTime() < EDIT_WINDOW_MS;
@@ -253,6 +248,15 @@ export function EventsScreen() {
       if (!silent) setLoadError(null);
       const cacheKey = `junta2:events-feed:v1:${user.id}`;
       const cachedPromise = AsyncStorage.getItem(cacheKey);
+      const cachedRaw = await cachedPromise;
+      if (cachedRaw) {
+        try {
+          const cached = JSON.parse(cachedRaw) as { posts?: OfficialPost[]; featuredVenues?: FeaturedVenue[] };
+          if (Array.isArray(cached.posts)) setPosts(cached.posts);
+          if (Array.isArray(cached.featuredVenues)) setFeaturedVenues(cached.featuredVenues);
+          if (Array.isArray(cached.posts) || Array.isArray(cached.featuredVenues)) setLoading(false);
+        } catch { /* El snapshot corrupto se ignora; la red sigue siendo la fuente autoritativa. */ }
+      }
       try {
         const [postsResult, adminResult] = await Promise.all([
           supabase
@@ -499,7 +503,7 @@ export function EventsScreen() {
     };
   }, [user, loadData, loadComments, commentFor, scheduleCommentRefresh, schedulePostCountDelta]);
 
-  const openVenueOnMap = (venue: { id?: number; name: string; latitude: number | null; longitude: number | null }) => {
+  const openVenueOnMap = useCallback((venue: { id?: number; name: string; latitude: number | null; longitude: number | null }) => {
     const params: Record<string, string> = {};
     if (venue.latitude != null && venue.longitude != null) {
       params.focusLat = String(venue.latitude);
@@ -508,11 +512,10 @@ export function EventsScreen() {
       if ("id" in venue && venue.id != null) params.focusVenueId = String(venue.id);
     }
     router.push({ pathname: "/(tabs)/map", params });
-  };
+  }, []);
 
   const toggleLike = async (post: OfficialPost) => {
     if (!user) return;
-    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
     const nextLiked = !post.liked;
     setPosts((current) =>
       current.map((item) =>
@@ -651,7 +654,6 @@ export function EventsScreen() {
       reactionCount: 0,
       reacted: false,
     };
-    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
     setComments((current) => [...current, optimistic]);
     setPosts((current) =>
       current.map((post) =>
@@ -760,90 +762,7 @@ export function EventsScreen() {
     setVisiblePostIds(new Set(viewableItems.map((item) => String(item.item?.id ?? ""))));
   }).current;
 
-  if (loading) {
-    return (
-      <ScreenContainer className="p-6">
-        <View className="flex-1 items-center justify-center">
-          <ActivityIndicator color={colors.primary} />
-        </View>
-      </ScreenContainer>
-    );
-  }
-
-  return (
-    <ScreenContainer className="p-4">
-      <View className="mb-3 flex-row items-center justify-between">
-        <Text className="text-3xl font-bold text-foreground">Eventos</Text>
-        {isAdmin ? (
-          <View className="flex-row gap-2">
-            <Pressable
-              onPress={() => router.push("/admin/venues")}
-              style={{
-                borderRadius: 999,
-                borderWidth: 1,
-                borderColor: colors.border,
-                paddingHorizontal: 10,
-                paddingVertical: 6,
-              }}
-            >
-              <Text style={{ color: colors.foreground, fontSize: 12, fontWeight: "700" }}>Locales</Text>
-            </Pressable>
-            <Pressable
-              onPress={() => void publishMedia()}
-              disabled={publishing}
-              style={{
-                borderRadius: 999,
-                backgroundColor: colors.primary,
-                paddingHorizontal: 10,
-                paddingVertical: 6,
-                opacity: publishing ? 0.6 : 1,
-              }}
-            >
-              <Text style={{ color: colors.background, fontSize: 12, fontWeight: "700" }}>
-                {publishing ? "…" : "Publicar"}
-              </Text>
-            </Pressable>
-          </View>
-        ) : null}
-      </View>
-
-      {isAdmin ? (
-        <TextInput
-          value={captionDraft}
-          onChangeText={setCaptionDraft}
-          placeholder="Pie de foto opcional antes de Publicar"
-          placeholderTextColor={colors.muted}
-          style={{
-            marginBottom: 10,
-            borderWidth: 1,
-            borderColor: colors.border,
-            borderRadius: 12,
-            paddingHorizontal: 12,
-            paddingVertical: 10,
-            color: colors.foreground,
-          }}
-        />
-      ) : null}
-
-      {loadError ? (
-        <View
-          accessibilityRole="alert"
-          style={{ marginBottom: 10, borderRadius: 14, borderWidth: 1, borderColor: `${colors.error}66`, backgroundColor: `${colors.error}12`, padding: 12 }}
-        >
-          <Text style={{ color: colors.foreground, fontSize: 13, lineHeight: 18 }}>{loadError}</Text>
-          <Pressable onPress={() => void loadData()} accessibilityRole="button" accessibilityLabel="Reintentar cargar Eventos" style={{ minHeight: 44, justifyContent: "center" }}>
-            <Text style={{ color: colors.primary, fontWeight: "800" }}>Reintentar</Text>
-          </Pressable>
-        </View>
-      ) : null}
-
-      <FlatList
-        ref={postsListRef}
-        data={posts}
-        onScrollToIndexFailed={({ index }) => {
-          setTimeout(() => postsListRef.current?.scrollToIndex({ index, animated: true }), 300);
-        }}
-        ListHeaderComponent={() => (
+  const eventsListHeader = useMemo(() => (
 <View
         style={{
           marginBottom: 4,
@@ -966,11 +885,96 @@ export function EventsScreen() {
         </ScrollView>
       </View>
 
-              )}
+), [colors, featuredVenues, openVenueOnMap]);
+
+  if (loading) {
+    return (
+      <ScreenContainer className="p-6">
+        <View className="flex-1 items-center justify-center">
+          <ActivityIndicator color={colors.primary} />
+        </View>
+      </ScreenContainer>
+    );
+  }
+
+  return (
+    <ScreenContainer className="p-4">
+      <View className="mb-3 flex-row items-center justify-between">
+        <Text className="text-3xl font-bold text-foreground">Eventos</Text>
+        {isAdmin ? (
+          <View className="flex-row gap-2">
+            <Pressable
+              onPress={() => router.push("/admin/venues")}
+              style={{
+                borderRadius: 999,
+                borderWidth: 1,
+                borderColor: colors.border,
+                paddingHorizontal: 10,
+                paddingVertical: 6,
+              }}
+            >
+              <Text style={{ color: colors.foreground, fontSize: 12, fontWeight: "700" }}>Locales</Text>
+            </Pressable>
+            <Pressable
+              onPress={() => void publishMedia()}
+              disabled={publishing}
+              style={{
+                borderRadius: 999,
+                backgroundColor: colors.primary,
+                paddingHorizontal: 10,
+                paddingVertical: 6,
+                opacity: publishing ? 0.6 : 1,
+              }}
+            >
+              <Text style={{ color: colors.background, fontSize: 12, fontWeight: "700" }}>
+                {publishing ? "…" : "Publicar"}
+              </Text>
+            </Pressable>
+          </View>
+        ) : null}
+      </View>
+
+      {isAdmin ? (
+        <TextInput
+          value={captionDraft}
+          onChangeText={setCaptionDraft}
+          placeholder="Pie de foto opcional antes de Publicar"
+          placeholderTextColor={colors.muted}
+          style={{
+            marginBottom: 10,
+            borderWidth: 1,
+            borderColor: colors.border,
+            borderRadius: 12,
+            paddingHorizontal: 12,
+            paddingVertical: 10,
+            color: colors.foreground,
+          }}
+        />
+      ) : null}
+
+      {loadError ? (
+        <View
+          accessibilityRole="alert"
+          style={{ marginBottom: 10, borderRadius: 14, borderWidth: 1, borderColor: `${colors.error}66`, backgroundColor: `${colors.error}12`, padding: 12 }}
+        >
+          <Text style={{ color: colors.foreground, fontSize: 13, lineHeight: 18 }}>{loadError}</Text>
+          <Pressable onPress={() => void loadData()} accessibilityRole="button" accessibilityLabel="Reintentar cargar Eventos" style={{ minHeight: 44, justifyContent: "center" }}>
+            <Text style={{ color: colors.primary, fontWeight: "800" }}>Reintentar</Text>
+          </Pressable>
+        </View>
+      ) : null}
+
+      <FlatList
+        ref={postsListRef}
+        data={posts}
+        onScrollToIndexFailed={({ index }) => {
+          setTimeout(() => postsListRef.current?.scrollToIndex({ index, animated: true }), 300);
+        }}
+        ListHeaderComponent={eventsListHeader}
         keyExtractor={(item) => item.id}
         style={{ flex: 1 }}
         contentContainerStyle={{ gap: 14, paddingBottom: 28, paddingTop: 8 }}
-        viewabilityConfig={{ itemVisiblePercentThreshold: 55 }}
+        viewabilityConfig={EVENTS_VIEWABILITY_CONFIG}
         onViewableItemsChanged={onViewableItemsChanged}
         ListEmptyComponent={<Text className="text-muted">Sin publicaciones oficiales todavía.</Text>}
         renderItem={({ item }) => {
