@@ -17,7 +17,6 @@ import {
   getCachedInbox,
   getUnreadConversationsCount,
   hydrateChatStore,
-  setCachedInbox,
   subscribeInbox,
 } from "@/lib/chat-store";
 
@@ -287,27 +286,10 @@ export default function FriendsScreen() {
     }
     const local = getUnreadConversationsCount();
     if (getCachedInbox().length > 0) setUnreadChatCount(local);
-    const { data, error } = await supabase
-      .from("direct_messages")
-      .select("sender_id")
-      .eq("recipient_id", user.id)
-      .is("read_at", null)
-      .limit(500);
+    const { data, error } = await supabase.rpc("get_unread_summary");
     if (error) return;
-    const distinct = new Set((data ?? []).map((row: { sender_id: string }) => row.sender_id));
-    setUnreadChatCount(distinct.size);
-    if (getCachedInbox().length > 0) {
-      const unreadBySender = new Map<string, number>();
-      for (const row of data ?? []) {
-        unreadBySender.set(row.sender_id, (unreadBySender.get(row.sender_id) ?? 0) + 1);
-      }
-      setCachedInbox(
-        getCachedInbox().map((item) => ({
-          ...item,
-          unread: unreadBySender.get(item.otherId) ?? 0,
-        })),
-      );
-    }
+    const summary = Array.isArray(data) ? data[0] : data;
+    setUnreadChatCount(Number(summary?.unread_conversations ?? 0));
   }, [user]);
 
   useEffect(() => {
@@ -331,29 +313,49 @@ export default function FriendsScreen() {
     void fetchFriends();
     void fetchPendingRequests();
     void fetchUnreadChatCount();
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const schedule = () => {
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(() => {
+    let friendsTimer: ReturnType<typeof setTimeout> | null = null;
+    let requestsTimer: ReturnType<typeof setTimeout> | null = null;
+    let unreadTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleFriends = () => {
+      if (friendsTimer) clearTimeout(friendsTimer);
+      friendsTimer = setTimeout(() => {
+        friendsTimer = null;
         void fetchFriends();
-        void fetchPendingRequests();
-        void fetchUnreadChatCount();
       }, 400);
+    };
+    const scheduleRequests = () => {
+      if (requestsTimer) clearTimeout(requestsTimer);
+      requestsTimer = setTimeout(() => {
+        requestsTimer = null;
+        void fetchPendingRequests();
+      }, 400);
+    };
+    const scheduleUnread = () => {
+      if (unreadTimer) clearTimeout(unreadTimer);
+      unreadTimer = setTimeout(() => {
+        unreadTimer = null;
+        void fetchUnreadChatCount();
+      }, 250);
     };
     const channel = supabase
       .channel("sky-night-friends-checkins")
-      .on("postgres_changes", { event: "*", schema: "public", table: "checkins" }, schedule)
-      .on("postgres_changes", { event: "*", schema: "public", table: "friendships" }, schedule)
-      .on("postgres_changes", { event: "*", schema: "public", table: "stories" }, schedule)
-      .on("postgres_changes", { event: "*", schema: "public", table: "direct_messages", filter: `recipient_id=eq.${user?.id ?? ""}` }, schedule)
+      .on("postgres_changes", { event: "*", schema: "public", table: "checkins" }, scheduleFriends)
+      .on("postgres_changes", { event: "*", schema: "public", table: "friendships" }, () => {
+        scheduleFriends();
+        scheduleRequests();
+      })
+      .on("postgres_changes", { event: "*", schema: "public", table: "stories" }, scheduleFriends)
+      .on("postgres_changes", { event: "*", schema: "public", table: "direct_messages", filter: `recipient_id=eq.${user?.id ?? ""}` }, scheduleUnread)
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "story_views", filter: `viewer_id=eq.${user?.id ?? ""}` },
-        schedule,
+        scheduleFriends,
       )
       .subscribe();
     return () => {
-      if (timer) clearTimeout(timer);
+      if (friendsTimer) clearTimeout(friendsTimer);
+      if (requestsTimer) clearTimeout(requestsTimer);
+      if (unreadTimer) clearTimeout(unreadTimer);
       void supabase.removeChannel(channel);
     };
   }, [fetchFriends, fetchPendingRequests, fetchUnreadChatCount, user?.id]);

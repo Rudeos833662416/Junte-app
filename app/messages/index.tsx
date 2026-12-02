@@ -11,16 +11,16 @@ import { createRealtimeDeduper, createRealtimeManager } from "@/lib/realtime-man
 import { upsertInboxConversation, type InboxMessage } from "@/lib/chat-inbox";
 import { AVATAR_CACHE_POLICY, avatarSource } from "@/lib/avatar-cache";
 
-type MessageRow = {
-  id: string;
-  sender_id: string;
-  recipient_id: string;
-  body: string;
-  created_at: string;
-  read_at: string | null;
-};
-
 type Conversation = CachedConversation;
+
+type InboxRpcRow = {
+  other_id: string;
+  other_name: string | null;
+  other_avatar_url: string | null;
+  last_body: string;
+  last_created_at: string;
+  unread_count: number;
+};
 
 export default function MessagesInboxScreen({ embedded = false }: { embedded?: boolean }) {
   const colors = useColors();
@@ -34,53 +34,17 @@ export default function MessagesInboxScreen({ embedded = false }: { embedded?: b
     if (getCachedInbox().length === 0) setLoading(true);
     setLoadError(null);
     try {
-      const { data, error } = await supabase
-        .from("direct_messages")
-        .select("id, sender_id, recipient_id, body, created_at, read_at")
-        .or(`sender_id.eq.${user.id},recipient_id.eq.${user.id}`)
-        .order("created_at", { ascending: false })
-        .limit(300);
+      const { data, error } = await supabase.rpc("get_inbox", { p_limit: 20 });
       if (error) throw error;
 
-      const rows = (data ?? []) as MessageRow[];
-      const byOther = new Map<string, Conversation>();
-      const unreadByOther = new Map<string, number>();
-
-      for (const row of rows) {
-        const otherId = row.sender_id === user.id ? row.recipient_id : row.sender_id;
-        if (!byOther.has(otherId)) {
-          byOther.set(otherId, {
-            otherId,
-            name: "Chat",
-            avatarUrl: null,
-            lastBody: row.body,
-            lastAt: row.created_at,
-            unread: 0,
-          });
-        }
-        if (row.recipient_id === user.id && !row.read_at) {
-          unreadByOther.set(otherId, (unreadByOther.get(otherId) ?? 0) + 1);
-        }
-      }
-
-      const otherIds = [...byOther.keys()];
-      if (otherIds.length) {
-        const { data: profiles } = await supabase
-          .from("public_profiles")
-          .select("id, name, avatar_url")
-          .in("id", otherIds);
-        for (const profile of profiles ?? []) {
-          const current = byOther.get(profile.id);
-          if (current) {
-            current.name = profile.name?.trim() || "Chat";
-            current.avatarUrl = profile.avatar_url || null;
-          }
-        }
-      }
-
-      const list = [...byOther.values()]
-        .map((item) => ({ ...item, unread: unreadByOther.get(item.otherId) ?? 0 }))
-        .sort((a, b) => (a.lastAt < b.lastAt ? 1 : -1));
+      const list = ((data ?? []) as InboxRpcRow[]).map((row) => ({
+        otherId: row.other_id,
+        name: row.other_name?.trim() || "Chat",
+        avatarUrl: row.other_avatar_url || null,
+        lastBody: row.last_body,
+        lastAt: row.last_created_at,
+        unread: row.unread_count,
+      } satisfies Conversation));
       setCachedInbox(list);
       setItems(list);
     } catch (err) {

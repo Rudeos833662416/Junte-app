@@ -110,7 +110,12 @@ export default function HomeScreen() {
     return () => {
       void supabase.removeChannel(channel);
     };
-  }, [fetchData, revision, user]);
+  }, [fetchData, user]);
+
+  useEffect(() => {
+    if (revision === 0) return;
+    void fetchData();
+  }, [fetchData, revision]);
 
   useEffect(() => {
     if (!user) {

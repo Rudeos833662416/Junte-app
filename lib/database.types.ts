@@ -138,6 +138,7 @@ export type Database = {
           trim_end_ms: number | null
           is_muted: boolean
           overlay_text: string | null
+          updated_at: string
         }
         Insert: {
           id?: string
@@ -162,6 +163,7 @@ export type Database = {
           trim_end_ms?: number | null
           is_muted?: boolean
           overlay_text?: string | null
+          updated_at?: string
         }
         Update: {
           id?: string
@@ -186,6 +188,7 @@ export type Database = {
           trim_end_ms?: number | null
           is_muted?: boolean
           overlay_text?: string | null
+          updated_at?: string
         }
         Relationships: []
       }
@@ -623,6 +626,25 @@ export type Database = {
       toggle_message_reaction: {
         Args: { p_message_id: string; p_emoji: string }
         Returns: Tables<"direct_messages">
+      }
+      get_inbox: {
+        Args: { p_limit?: number }
+        Returns: {
+          other_id: string
+          other_name: string | null
+          other_avatar_url: string | null
+          last_message_id: string
+          last_body: string
+          last_kind: string
+          last_sender_id: string
+          last_created_at: string
+          last_deleted_at: string | null
+          unread_count: number
+        }[]
+      }
+      get_unread_summary: {
+        Args: Record<string, never>
+        Returns: { unread_conversations: number; unread_messages: number }[]
       }
     }
     Enums: Record<string, never>

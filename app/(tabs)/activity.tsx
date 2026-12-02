@@ -2,7 +2,6 @@ import { ScreenContainer } from "@/components/screen-container";
 import { IconSymbol } from "@/components/ui/icon-symbol";
 import { useColors } from "@/hooks/use-colors";
 import { useAuth } from "@/hooks/use-auth";
-import { useAppRefresh } from "@/lib/app-refresh";
 import { supabase } from "@/lib/supabase";
 import { Image as ExpoImage } from "expo-image";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -44,6 +43,12 @@ type ActivityItem = ActivityRow & {
   venueName: string | null;
 };
 
+type ActivityRealtimePayload = {
+  eventType?: "INSERT" | "UPDATE" | "DELETE";
+  new?: Partial<ActivityRow>;
+  old?: Partial<ActivityRow>;
+};
+
 function getInitials(name: string) {
   return name.trim().split(/\s+/).slice(0, 2).map((part) => part[0]?.toUpperCase() ?? "").join("") || "?";
 }
@@ -65,7 +70,6 @@ function activityIcon(type: ActivityType): { name: string; tone: "primary" | "su
 export default function ActivityScreen() {
   const colors = useColors();
   const { user } = useAuth({ autoFetch: true });
-  const { refreshNow } = useAppRefresh();
   const [activities, setActivities] = useState<ActivityItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const hasLoadedActivitiesOnce = useRef(false);
@@ -142,9 +146,26 @@ export default function ActivityScreen() {
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "activities", filter: `recipient_id=eq.${user.id}` },
-        () => {
+        (payload) => {
+          const change = payload as ActivityRealtimePayload;
+          if (change.eventType === "DELETE") {
+            const activityId = change.old?.id;
+            if (typeof activityId === "string") {
+              setActivities((current) => current.filter((activity) => activity.id !== activityId));
+            }
+            return;
+          }
+          if (change.eventType === "UPDATE" && typeof change.new?.id === "string") {
+            setActivities((current) => current.map((activity) => (
+              activity.id === change.new?.id ? { ...activity, ...change.new } : activity
+            )));
+            return;
+          }
           if (timer) clearTimeout(timer);
-          timer = setTimeout(() => void loadActivities(), 350);
+          timer = setTimeout(() => {
+            timer = null;
+            void loadActivities();
+          }, 350);
         },
       )
       .subscribe();
@@ -198,9 +219,8 @@ export default function ActivityScreen() {
         Alert.alert("No se pudo borrar", "Ejecuta la migración de actividad y vuelve a intentarlo.");
         return;
       }
-      refreshNow();
     },
-    [activities, refreshNow, user],
+    [activities, user],
   );
 
   const clearActivities = useCallback(async () => {
@@ -213,8 +233,7 @@ export default function ActivityScreen() {
       Alert.alert("No se pudo limpiar", "Ejecuta la migración de actividad y vuelve a intentarlo.");
       return;
     }
-    refreshNow();
-  }, [activities, refreshNow, user]);
+  }, [activities, user]);
 
   const saveReaction = async (activityId: string, reaction: ActivityReaction) => {
     if (savingReactionId) return;
