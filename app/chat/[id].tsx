@@ -48,10 +48,12 @@ import { SwipeableMessageBubble } from "@/components/swipeable-message-bubble";
 import { VoiceRecordGestureButton } from "@/components/voice-record-gesture-button";
 import {
   formatChatDateLabel,
+  flushChatStorePersist,
   getCachedMessagesSync,
   getDraft,
   getNewestMessageTimestamp,
   hydrateChatStore,
+  hydrateConversation,
   isSameMessageGroup,
   markInboxConversationRead,
   mergeCachedMessage,
@@ -59,6 +61,9 @@ import {
   setDraft,
   clearDraft,
 } from "@/lib/chat-store";
+import { ChatComposerInput } from "@/components/chat-composer-input";
+import { ChatOfflineBanner } from "@/components/chat-offline-banner";
+import { downloadIntoCache, ensureCacheDir } from "@/lib/media-cache";
 import { getChatMessageActionPolicy } from "@/lib/chat-message-actions-policy";
 import { AVATAR_CACHE_POLICY, avatarSource } from "@/lib/avatar-cache";
 import { subscribeNetworkState } from "@/lib/network-state";
@@ -123,7 +128,23 @@ function countMessageReactions(reactions?: Record<string, string>) {
   return counts;
 }
 
+async function prefetchChatMedia(rows: Message[]) {
+  try {
+    const dir = await ensureCacheDir("chat-media");
+    if (!dir) return;
+    for (const row of rows) {
+      const url = row.media_url || row.audio_url;
+      if (!url || !url.startsWith("http")) continue;
+      const name = `${row.id}-${row.media_type || row.kind || "bin"}`.replace(/[^a-zA-Z0-9._-]/g, "_");
+      void downloadIntoCache(url, `${dir}${name}`);
+    }
+  } catch {
+    /* prefetch best-effort */
+  }
+}
+
 export default function ChatScreen() {
+
   const colors = useColors();
   const { user } = useAuth({ autoFetch: true });
   const { revision } = useAppRefresh();
@@ -179,6 +200,8 @@ export default function ChatScreen() {
   const [viewer, setViewer] = useState<{ uri: string; kind: "image" | "video"; trimStartMs?: number | null; trimEndMs?: number | null; muted?: boolean; overlayText?: string | null } | null>(null);
   const [keyboardHeight, setKeyboardHeight] = useState(0);
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
+  const [unseenWhileUp, setUnseenWhileUp] = useState(0);
+  const [isOffline, setIsOffline] = useState(false);
   const loadMessagesRef = useRef<() => Promise<void>>(async () => undefined);
   const listRef = useRef<FlatList<Message>>(null);
   const replyPreviewOpacity = useRef(new Animated.Value(0)).current;
@@ -289,20 +312,32 @@ export default function ChatScreen() {
       if (error) throw error;
       const rows = (data ?? []) as Message[];
       if (!hasCache) setHasMoreMessages(rows.length >= 50);
-      const confirmed = await Promise.all(
-        rows.map(async (row) => {
-          const local = cached.find((m) => m.id === row.id);
-          const base = local ? { ...local, ...row, pending: false } : row;
-          const withAudio = base.audio_url || !base.audio_path ? base : await withSignedAudioUrl(base);
-          const withMedia = withAudio.media_url || !withAudio.media_path ? withAudio : await withSignedMediaUrl(withAudio);
-          return withMedia;
-        }),
-      );
+      const confirmed = rows.map((row) => {
+        const local = cached.find((m) => m.id === row.id);
+        return local ? { ...local, ...row, pending: false } : { ...row, pending: false };
+      });
       const withReplies = confirmed.map((msg) => {
         if (!msg.reply_to_message_id || msg.reply_to_body) return msg;
         const parent = confirmed.find((m) => m.id === msg.reply_to_message_id) || cached.find((m) => m.id === msg.reply_to_message_id);
         return parent ? { ...msg, reply_to_body: parent.body, reply_to_sender_id: parent.sender_id } : msg;
       });
+      void (async () => {
+        const signed = await Promise.all(
+          withReplies.map(async (base) => {
+            const withAudio = base.audio_url || !base.audio_path ? base : await withSignedAudioUrl(base);
+            const withMedia = withAudio.media_url || !withAudio.media_path ? withAudio : await withSignedMediaUrl(withAudio);
+            return withMedia;
+          }),
+        );
+        if (!otherId) return;
+        setMessages((current) => {
+          let next = current as Message[];
+          for (const row of signed) next = mergeCachedMessage(next, row) as Message[];
+          setCachedConversation(otherId, next);
+          void prefetchChatMedia(signed.slice(0, 12));
+          return next;
+        });
+      })();
       if (withReplies.length > 0 || !hasCache) {
         setMessages((current) => {
           const base = hasCache ? current : [];
@@ -381,13 +416,18 @@ export default function ChatScreen() {
 
   useEffect(() => {
     if (!user?.id) return;
-    void hydrateChatStore(user.id).then(() => {
+    void (async () => {
+      await hydrateChatStore(user.id);
       if (!otherId) return;
+      await hydrateConversation(user.id, otherId);
       const cached = getCachedMessagesSync(otherId) as Message[];
       if (cached.length === 0) return;
       setMessages((current) => (current.length === 0 ? cached : current));
       setLoading(false);
-    });
+    })();
+    return () => {
+      void flushChatStorePersist();
+    };
   }, [otherId, user?.id]);
 
   useEffect(() => {
@@ -1090,6 +1130,8 @@ export default function ChatScreen() {
           </View>
         </View>
 
+        <ChatOfflineBanner visible={isOffline} color={colors.muted} background={`${colors.surface}`} border={colors.border} />
+
         {loading && messages.length === 0 ? (
           <View className="flex-1 items-center justify-center" style={{ backgroundColor: colors.background }}>
             <ActivityIndicator color={colors.primary} />
@@ -1324,7 +1366,7 @@ export default function ChatScreen() {
             >
               <MaterialIcons name="add-circle-outline" size={26} color={colors.primary} />
             </Pressable>
-            <TextInput
+            <ChatComposerInput
               accessibilityLabel="Mensaje"
               value={draft}
               onChangeText={updateDraft}
