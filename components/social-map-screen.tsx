@@ -1,7 +1,7 @@
 import { IconSymbol } from "@/components/ui/icon-symbol";
 import { useColors } from "@/hooks/use-colors";
-import { BebeConmigoCan } from "@/components/bebe-conmigo-can";
-import { BrindisMapMarkerIcon } from "@/components/brindis-map-marker-icon";
+import { BRINDIS_MARKER_ANCHOR, BrindisMapMarkerIcon } from "@/components/brindis-map-marker-icon";
+import { MapProfileAvatar } from "@/components/map-profile-avatar";
 import { useAuth } from "@/hooks/use-auth";
 import { useAppRefresh } from "@/lib/app-refresh";
 import { fetchMapActivity, filterFriendBrindisMarkers, type FriendCheckinMarker } from "@/lib/friend-checkins";
@@ -15,7 +15,7 @@ import * as Location from "expo-location";
 import { Image as ExpoImage } from "expo-image";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Linking, PanResponder, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Linking, PanResponder, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import MapView, { Circle, Marker, PROVIDER_GOOGLE, type Region } from "react-native-maps";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import MaterialIcons from "@expo/vector-icons/MaterialIcons";
@@ -33,6 +33,36 @@ const CLEAN_MAP_STYLE = [
   { featureType: "landscape", elementType: "labels", stylers: [{ visibility: "off" }] },
 ];
 
+// zIndex coherentes: el elemento activo siempre queda arriba y los brindis sobre los locales.
+const Z_HOT_ZONE = 2;
+const Z_VENUE = 10;
+const Z_TOP_VENUE = 12;
+const Z_BRINDIS = 40;
+const Z_SELECTED = 100;
+// Acercamiento al tocar el pin de un local (nivel de calle) y espacio reservado para el
+// encabezado (arriba) y la tarjeta inferior (abajo), de modo que pin y tarjeta se vean.
+const VENUE_FOCUS_ZOOM = 17;
+const VENUE_FOCUS_ALTITUDE = 300;
+const VENUE_FOCUS_TOP_RESERVE = 160;
+const VENUE_FOCUS_BOTTOM_RESERVE = 230;
+
+function topVenueAsMapVenue(venue: TopVenueMarker): MapVenue {
+  return {
+    id: venue.id,
+    name: venue.name,
+    category: "other",
+    latitude: venue.latitude,
+    longitude: venue.longitude,
+    address: null,
+    city: null,
+    admin_photo_url: null,
+    rating: null,
+    opening_hours: null,
+    status: "open",
+    active_promotion: null,
+  } as MapVenue;
+}
+
 function venueColor(category: VenueCategory) {
   if (category === "club") return "#A855F7";
   if (category === "event") return "#F43F5E";
@@ -47,6 +77,7 @@ export function SocialMapScreen({ useGoogleProvider = false }: SocialMapScreenPr
   const router = useRouter();
   const params = useLocalSearchParams<{ focusLat?: string; focusLng?: string; focusName?: string; focusVenueId?: string }>();
   const insets = useSafeAreaInsets();
+  const { height: windowHeight } = useWindowDimensions();
   const { user } = useAuth({ autoFetch: true });
   const { revision } = useAppRefresh();
   const mapRef = useRef<MapView | null>(null);
@@ -75,6 +106,9 @@ export function SocialMapScreen({ useGoogleProvider = false }: SocialMapScreenPr
   const [trackVenueViews, setTrackVenueViews] = useState(true);
   const [trackBrindisViews, setTrackBrindisViews] = useState(true);
   const brindisBitmapReadyCountRef = useRef(0);
+  const expectedBrindisBitmapsRef = useRef(0);
+  const knownBrindisIconsRef = useRef<Set<string>>(new Set());
+  const brindisTrackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [is3D, setIs3D] = useState(false);
   const [isRealistic, setIsRealistic] = useState(false);
   const loadVenuesRef = useRef<() => Promise<boolean>>(async () => false);
@@ -138,12 +172,10 @@ export function SocialMapScreen({ useGoogleProvider = false }: SocialMapScreenPr
   }, [coordinates, mapVenueFromRow, venues, visibleRegion]);
   const visibleVenues = useMemo(() => filterMapVenues(venues, category), [category, venues]);
 
-  useEffect(() => {
-    if (!visibleVenues.length) return;
-    setTrackVenueViews(true);
-    const timer = setTimeout(() => setTrackVenueViews(false), 750);
-    return () => clearTimeout(timer);
-  }, [visibleVenues]);
+  const visibleVenuesSignature = useMemo(
+    () => visibleVenues.map((venue) => `${venue.id}:${venue.category}`).join("|"),
+    [visibleVenues],
+  );
 
   const loadTopVenues = useCallback(async () => {
     const { data } = await supabase.from("venues").select("id, name, latitude, longitude, admin_rank").neq("source", "device").not("admin_rank", "is", null).not("latitude", "is", null).not("longitude", "is", null).order("admin_rank", { ascending: true }).limit(5);
@@ -272,6 +304,35 @@ export function SocialMapScreen({ useGoogleProvider = false }: SocialMapScreenPr
     setSelectedVenue(null);
     setSelectedFriend(friend);
   }, []);
+  // Acerca la cámara a las coordenadas EXACTAS del local y desplaza el centro para que el pin
+  // quede en la franja libre entre el encabezado y la tarjeta inferior.
+  const focusVenueOnMap = useCallback((target: Coordinates) => {
+    if (!mapReady || !mapRef.current) return;
+    const freeTop = insets.top + VENUE_FOCUS_TOP_RESERVE;
+    const freeBottom = windowHeight - (insets.bottom + VENUE_FOCUS_BOTTOM_RESERVE);
+    const pinFraction = Math.min(0.72, Math.max(0.28, (freeTop + Math.max(0, freeBottom - freeTop) / 2) / windowHeight));
+    const latitudePerDp = (360 / (256 * 2 ** VENUE_FOCUS_ZOOM)) * Math.cos((target.latitude * Math.PI) / 180);
+    const visibleLatitudeSpan = latitudePerDp * windowHeight;
+    const center = { latitude: target.latitude + visibleLatitudeSpan * (pinFraction - 0.5), longitude: target.longitude };
+    mapRef.current.animateCamera(
+      { center, zoom: VENUE_FOCUS_ZOOM, pitch: is3D ? 48 : 0, heading: 0, altitude: VENUE_FOCUS_ALTITUDE },
+      { duration: 520 },
+    );
+  }, [insets.bottom, insets.top, is3D, mapReady, windowHeight]);
+  const handleVenueMarkerPress = useCallback((venue: MapVenue) => {
+    handleVenuePress(venue);
+    focusVenueOnMap(venue);
+  }, [focusVenueOnMap, handleVenuePress]);
+  const handleHotZonePress = useCallback((venueId: number | null | undefined) => {
+    if (venueId == null) return;
+    const full = venues.find((item) => item.id === venueId);
+    if (full) {
+      handleVenueMarkerPress(full);
+      return;
+    }
+    const top = topVenues.find((item) => item.id === venueId);
+    if (top) handleVenueMarkerPress(topVenueAsMapVenue(top));
+  }, [handleVenueMarkerPress, topVenues, venues]);
   const dismissVenuePreview = () => {
     if (params.focusVenueId) dismissedFocusVenueIdRef.current = String(params.focusVenueId);
     setSelectedVenue(null);
@@ -335,20 +396,49 @@ export function SocialMapScreen({ useGoogleProvider = false }: SocialMapScreenPr
     return spreadNearbyMarkers([...byUser.values()]);
   }, [activeFriendMarkers, selfBrindisMarker]);
 
-  // Android Marker: trackear hasta que las latas pinten bitmap (fallback 1.6s).
+  // Android Marker: solo se vuelve a trackear cuando aparece una lata NUEVA (usuario o nombre nuevos).
+  // Mover un marcador (GPS, spreadNearbyMarkers) no repinta su bitmap, así que no hay parpadeo ni
+  // desenfoque. El temporizador no se cancela al cambiar la firma para que el trackeo siempre termine.
+  const brindisIconSignature = useMemo(
+    () => spreadBrindisMarkers.map((marker) => `${marker.userId}:${marker.name}`).join("\n"),
+    [spreadBrindisMarkers],
+  );
   useEffect(() => {
+    const keys = brindisIconSignature ? brindisIconSignature.split("\n") : [];
+    const fresh = keys.filter((key) => !knownBrindisIconsRef.current.has(key)).length;
+    knownBrindisIconsRef.current = new Set(keys);
+    if (!fresh) return;
     brindisBitmapReadyCountRef.current = 0;
+    expectedBrindisBitmapsRef.current = fresh;
     setTrackBrindisViews(true);
-    const timer = setTimeout(() => setTrackBrindisViews(false), 1600);
+    if (brindisTrackTimerRef.current) clearTimeout(brindisTrackTimerRef.current);
+    brindisTrackTimerRef.current = setTimeout(() => {
+      brindisTrackTimerRef.current = null;
+      setTrackBrindisViews(false);
+    }, 1600);
+  }, [brindisIconSignature]);
+  useEffect(() => () => {
+    if (brindisTrackTimerRef.current) clearTimeout(brindisTrackTimerRef.current);
+  }, []);
+
+  // Locales, destacados y etiquetas de zona caliente: se repintan solo cuando cambia su contenido.
+  const hotZoneSignature = useMemo(
+    () => displayHotZones.map((zone) => `${zone.venueId ?? zone.memberIds.join("-")}:${zone.count}`).join("|"),
+    [displayHotZones],
+  );
+  useEffect(() => {
+    if (!visibleVenuesSignature && !hotZoneSignature) return;
+    setTrackVenueViews(true);
+    const timer = setTimeout(() => setTrackVenueViews(false), 750);
     return () => clearTimeout(timer);
-  }, [spreadBrindisMarkers]);
+  }, [hotZoneSignature, visibleVenuesSignature]);
 
   const onBrindisBitmapReady = useCallback(() => {
     brindisBitmapReadyCountRef.current += 1;
-    if (brindisBitmapReadyCountRef.current >= Math.max(1, spreadBrindisMarkers.length)) {
+    if (brindisBitmapReadyCountRef.current >= Math.max(1, expectedBrindisBitmapsRef.current)) {
       setTimeout(() => setTrackBrindisViews(false), 80);
     }
-  }, [spreadBrindisMarkers.length]);
+  }, []);
 
   const friendBrindisCount = activeFriendMarkers.length + (selfBrindisMarker ? 1 : 0);
   const statusText =
@@ -366,18 +456,15 @@ export function SocialMapScreen({ useGoogleProvider = false }: SocialMapScreenPr
   return (
     <View style={[styles.root, { backgroundColor: colors.abyss }]}>
       <StatusBar style="light" translucent backgroundColor="transparent" />
-      <MapView ref={mapRef} style={StyleSheet.absoluteFill} provider={useGoogleProvider ? PROVIDER_GOOGLE : undefined} initialRegion={coordinates ? mapRegionFor(coordinates) : undefined} initialCamera={coordinates ? cameraFor(coordinates, is3D) : undefined} mapType={isRealistic ? "satellite" : "standard"} customMapStyle={isRealistic ? undefined : CLEAN_MAP_STYLE} pitchEnabled rotateEnabled showsBuildings={false} showsPointsOfInterest={false} showsCompass={false} showsUserLocation={false} showsMyLocationButton={false} loadingEnabled={false} onMapReady={() => setMapReady(true)} onRegionChangeComplete={setVisibleRegion}>
+      <MapView ref={mapRef} style={StyleSheet.absoluteFill} provider={useGoogleProvider ? PROVIDER_GOOGLE : undefined} initialRegion={coordinates ? mapRegionFor(coordinates) : undefined} initialCamera={coordinates ? cameraFor(coordinates, is3D) : undefined} mapType={isRealistic ? "satellite" : "standard"} customMapStyle={isRealistic ? undefined : CLEAN_MAP_STYLE} pitchEnabled rotateEnabled showsBuildings={false} showsPointsOfInterest={false} showsCompass={false} showsUserLocation={false} showsMyLocationButton={false} loadingEnabled={false} moveOnMarkerPress={false} onMapReady={() => setMapReady(true)} onRegionChangeComplete={setVisibleRegion}>
         {visibleVenues.map((venue) => (
           <Marker
             key={`venue-${venue.id}`}
             coordinate={{ latitude: venue.latitude, longitude: venue.longitude }}
-            title={venue.name}
-            description={VENUE_CATEGORY_LABELS[venue.category]}
-            onPress={() => handleVenuePress(venue)}
-            onSelect={() => handleVenuePress(venue)}
+            onPress={() => handleVenueMarkerPress(venue)}
             anchor={{ x: 0.5, y: 1 }}
             tracksViewChanges={trackVenueViews}
-            zIndex={10}
+            zIndex={selectedVenue?.id === venue.id ? Z_SELECTED + 20 : Z_VENUE}
             accessibilityLabel={`Local ${venue.name}, ${VENUE_CATEGORY_LABELS[venue.category]}`}
           >
             <View style={styles.pinHitbox} pointerEvents="none">
@@ -395,36 +482,11 @@ export function SocialMapScreen({ useGoogleProvider = false }: SocialMapScreenPr
           <Marker
             key={`top-venue-${venue.id}`}
             coordinate={{ latitude: venue.latitude, longitude: venue.longitude }}
-            title={venue.name}
-            description={`Destacado #${venue.admin_rank}`}
-            onPress={() => {
-              const full = venues.find((item) => item.id === venue.id);
-              if (full) handleVenuePress(full);
-              else {
-                setSelectedFriend(null);
-                setSelectedVenue({
-                  id: venue.id,
-                  name: venue.name,
-                  category: "other",
-                  latitude: venue.latitude,
-                  longitude: venue.longitude,
-                  address: null,
-                  city: null,
-                  admin_photo_url: null,
-                  rating: null,
-                  opening_hours: null,
-                  status: "open",
-                  active_promotion: null,
-                } as MapVenue);
-              }
-            }}
-            onSelect={() => {
-              const full = venues.find((item) => item.id === venue.id);
-              if (full) handleVenuePress(full);
-            }}
+            onPress={() => handleVenueMarkerPress(topVenueAsMapVenue(venue))}
             anchor={{ x: 0.5, y: 0.5 }}
-            tracksViewChanges={false}
-            zIndex={12}
+            tracksViewChanges={trackVenueViews}
+            zIndex={selectedVenue?.id === venue.id ? Z_SELECTED + 20 : Z_TOP_VENUE}
+            accessibilityLabel={`Local destacado ${venue.name}, número ${venue.admin_rank}`}
           >
             <View style={styles.starMarker} pointerEvents="none">
               <MaterialIcons name="star" size={34} color="#F4C542" />
@@ -435,49 +497,47 @@ export function SocialMapScreen({ useGoogleProvider = false }: SocialMapScreenPr
         {displayHotZones.map((zone) => (
           <Fragment key={`hotzone-${zone.venueId ?? zone.memberIds.join("-")}`}>
             <Circle center={zone.center} radius={zone.radiusMeters} fillColor="rgba(239, 68, 68, 0.18)" strokeColor="rgba(248, 113, 113, 0.82)" strokeWidth={2} zIndex={1} />
-            <Marker coordinate={zone.center} anchor={{ x: 0.5, y: 0.5 }} tracksViewChanges={false} zIndex={2}>
-              <View style={styles.hotZoneLabel}>
+            <Marker
+              coordinate={zone.center}
+              anchor={{ x: 0.5, y: 0.5 }}
+              tracksViewChanges={trackVenueViews}
+              zIndex={Z_HOT_ZONE}
+              onPress={() => handleHotZonePress(zone.venueId)}
+            >
+              <View style={styles.hotZoneLabel} pointerEvents="none">
                 <Text style={styles.hotZoneLabelText}>{zone.count} Brindis{zone.venueName ? ` · ${zone.venueName}` : ""}</Text>
               </View>
             </Marker>
           </Fragment>
         ))}
-        {spreadBrindisMarkers.map((friend) => (
-          <Marker
-            key={`brindis-${friend.userId}`}
-            coordinate={{ latitude: friend.latitude, longitude: friend.longitude }}
-            title={friend.name}
-            description={`${friend.venueName} · brindis activo`}
-            onPress={() =>
-              handleFriendPress({
-                id: friend.id,
-                userId: friend.userId,
-                name: friend.name,
-                venueName: friend.venueName,
-                latitude: friend.trueLatitude,
-                longitude: friend.trueLongitude,
-                createdAt: friend.createdAt,
-              })
-            }
-            onSelect={() =>
-              handleFriendPress({
-                id: friend.id,
-                userId: friend.userId,
-                name: friend.name,
-                venueName: friend.venueName,
-                latitude: friend.trueLatitude,
-                longitude: friend.trueLongitude,
-                createdAt: friend.createdAt,
-              })
-            }
-            tracksViewChanges={trackBrindisViews}
-            zIndex={40 + friend.spreadIndex}
-            anchor={{ x: 0.5, y: 0.72 }}
-            accessibilityLabel={`${friend.name}, brindis activo en ${friend.venueName}`}
-          >
-            <BrindisMapMarkerIcon name={friend.name} onBitmapReady={onBrindisBitmapReady} />
-          </Marker>
-        ))}
+        {spreadBrindisMarkers.map((friend) => {
+          const isSelected = selectedFriend?.userId === friend.userId;
+          const selectFriend = () => {
+            handleFriendPress({
+              id: friend.id,
+              userId: friend.userId,
+              name: friend.name,
+              venueName: friend.venueName,
+              latitude: friend.trueLatitude,
+              longitude: friend.trueLongitude,
+              createdAt: friend.createdAt,
+            });
+            mapRef.current?.animateCamera({ center: { latitude: friend.trueLatitude, longitude: friend.trueLongitude } }, { duration: 320 });
+          };
+          return (
+            <Marker
+              key={`brindis-${friend.userId}`}
+              coordinate={{ latitude: friend.latitude, longitude: friend.longitude }}
+              onPress={selectFriend}
+              tracksViewChanges={trackBrindisViews}
+              zIndex={isSelected ? Z_SELECTED + 40 : Z_BRINDIS + friend.spreadIndex}
+              anchor={BRINDIS_MARKER_ANCHOR}
+              accessibilityLabel={`${friend.name}, brindis activo en ${friend.venueName}`}
+            >
+              <BrindisMapMarkerIcon name={friend.name} onBitmapReady={onBrindisBitmapReady} />
+            </Marker>
+          );
+        })}
       </MapView>
 
       <View style={styles.headerWrap}>
@@ -485,15 +545,15 @@ export function SocialMapScreen({ useGoogleProvider = false }: SocialMapScreenPr
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterRow}>{VENUE_CATEGORIES.map((item) => <Pressable key={item} onPress={() => setCategory(item)} accessibilityRole="button" accessibilityState={{ selected: category === item }} style={[styles.filterChip, category === item && styles.filterChipActive]}><Text style={[styles.filterText, category === item && styles.filterTextActive]}>{VENUE_CATEGORY_LABELS[item]}</Text></Pressable>)}</ScrollView>
         <View {...refreshPanResponder.panHandlers} style={styles.refreshGesture}><View style={styles.refreshHandle} />{isRefreshing ? <ActivityIndicator size="small" color="#FFFFFF" /> : null}</View>
       </View>
-      {friendBrindisCount > 0 ? <View style={[styles.liveChip, { top: insets.top + 150 }]}><View style={[styles.liveDot, { backgroundColor: colors.success }]} /><Text style={styles.liveChipText}>{statusText}</Text></View> : null}
-      {venuesError ? <View style={[styles.venuesError, { top: insets.top + 160 }]}><Text style={styles.venuesErrorText}>{venuesError}</Text><Pressable onPress={() => void refreshMap()} accessibilityRole="button" accessibilityLabel="Reintentar cargar locales" style={styles.venuesRetry}><Text style={styles.venuesRetryText}>Reintentar</Text></Pressable></View> : null}
+      {friendBrindisCount > 0 ? <View pointerEvents="none" style={[styles.liveChip, { top: insets.top + 150 }]}><View style={[styles.liveDot, { backgroundColor: colors.success }]} /><Text style={styles.liveChipText}>{statusText}</Text></View> : null}
+      {venuesError ? <View pointerEvents="box-none" style={[styles.venuesError, { top: insets.top + 160 }]}><Text style={styles.venuesErrorText}>{venuesError}</Text><Pressable onPress={() => void refreshMap()} accessibilityRole="button" accessibilityLabel="Reintentar cargar locales" style={styles.venuesRetry}><Text style={styles.venuesRetryText}>Reintentar</Text></Pressable></View> : null}
 
       {selectedVenue ? <Pressable onPress={openVenueProfile} accessibilityRole="button" accessibilityLabel={`Abrir perfil de ${selectedVenue.name}`} style={[styles.previewCard, { bottom: insets.bottom + 92, backgroundColor: colors.surface }]}>
         {selectedVenue.admin_photo_url ? <ExpoImage source={{ uri: selectedVenue.admin_photo_url }} cachePolicy="memory-disk" contentFit="cover" style={styles.previewImage} /> : <View style={[styles.previewImage, styles.previewPlaceholder, { backgroundColor: venueColor(selectedVenue.category) }]}><MaterialIcons name="place" size={34} color="#FFFFFF" /></View>}
         <View style={styles.previewContent}><View style={styles.previewTitleRow}><Text numberOfLines={1} style={[styles.previewTitle, { color: colors.foreground }]}>{selectedVenue.name}</Text><Pressable onPress={(event) => { event.stopPropagation(); dismissVenuePreview(); }} accessibilityRole="button" accessibilityLabel="Cerrar vista previa" hitSlop={8}><MaterialIcons name="close" size={20} color={colors.muted} /></Pressable></View><Text style={[styles.previewMeta, { color: colors.muted }]}>{venueStatusLabel(selectedVenue.status)} · {distanceLabel}</Text><Text style={[styles.previewMeta, { color: colors.muted }]}>{selectedVenue.rating != null ? `★ ${selectedVenue.rating.toFixed(1)}` : "Sin calificación"}{selectedVenue.opening_hours ? ` · ${selectedVenue.opening_hours}` : ""}</Text>{selectedVenue.active_promotion ? <View style={styles.promoBadge}><Text style={styles.promoText}>{selectedVenue.active_promotion}</Text></View> : null}<Text style={[styles.openHint, { color: colors.primary }]}>Ver perfil del local →</Text></View>
       </Pressable> : null}
       {selectedFriend ? <View accessibilityRole="summary" accessibilityLabel={`Brindis activo de ${selectedFriend.name}`} style={[styles.previewCard, { bottom: insets.bottom + 92, backgroundColor: colors.surface }]}>
-        <View style={[styles.friendPreviewIcon, { backgroundColor: `${colors.primary}18` }]}><BebeConmigoCan width={38} height={56} /></View>
+        <MapProfileAvatar userId={selectedFriend.userId} selfUserId={user?.id ?? null} name={selectedFriend.name} size={106} radius={17} backgroundColor={`${colors.primary}18`} accentColor={colors.primary} />
         <View style={styles.previewContent}><View style={styles.previewTitleRow}><Text numberOfLines={1} style={[styles.previewTitle, { color: colors.foreground }]}>{selectedFriend.name}</Text><Pressable onPress={() => setSelectedFriend(null)} accessibilityRole="button" accessibilityLabel="Cerrar brindis seleccionado" hitSlop={8}><MaterialIcons name="close" size={20} color={colors.muted} /></Pressable></View><Text style={[styles.previewMeta, { color: colors.muted }]}>Brindis activo · {selectedFriend.venueName}</Text><Text style={[styles.openHint, { color: colors.primary }]}>Activo desde {new Date(selectedFriend.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</Text></View>
       </View> : null}
 
@@ -513,7 +573,7 @@ export function SocialMapScreen({ useGoogleProvider = false }: SocialMapScreenPr
           </Pressable>
         </View>
       ) : (
-        <View style={[styles.controls, { bottom: insets.bottom + 22 }]}>
+        <View pointerEvents="box-none" style={[styles.controls, { bottom: insets.bottom + 22 }]}>
           <Pressable accessibilityRole="button" accessibilityLabel={is3D ? "Cambiar a vista 2D" : "Cambiar a vista 3D"} onPress={() => { const next = !is3D; setIs3D(next); if (coordinates) void mapRef.current?.animateCamera(cameraFor(coordinates, next), { duration: 420 }); }} style={styles.floatingButton}><Text style={styles.controlText}>{is3D ? "3D" : "2D"}</Text></Pressable>
           <Pressable accessibilityRole="button" accessibilityLabel="Centrar mapa en mi ubicación" onPress={() => { if (coordinates) void mapRef.current?.animateCamera(cameraFor(coordinates, is3D), { duration: 420 }); else void startTracking(true); }} style={styles.floatingButton}>{isRefreshing ? <ActivityIndicator color="#FFFFFF" /> : <IconSymbol name="location.fill" size={25} color="#FFFFFF" />}</Pressable>
         </View>
@@ -542,7 +602,7 @@ const styles = StyleSheet.create({
   venuesErrorText: { flex: 1, color: "#FFF7F5", fontSize: 12, fontWeight: "700" },
   venuesRetry: { minHeight: 44, justifyContent: "center", paddingHorizontal: 8 },
   venuesRetryText: { color: "#FFB39B", fontSize: 12, fontWeight: "900" },
-  pinHitbox: { width: 64, height: 70, alignItems: "center", justifyContent: "flex-start" },
+  pinHitbox: { width: 50, height: 54, alignItems: "center", justifyContent: "flex-start" },
   pinWrap: { width: 46, height: 54, alignItems: "center" },
   venuePin: { width: 38, height: 38, borderRadius: 19, alignItems: "center", justifyContent: "center", borderWidth: 3, borderColor: "#FFFFFF", shadowColor: "#000", shadowOpacity: 0.35, shadowRadius: 5, shadowOffset: { width: 0, height: 3 }, elevation: 7 },
   pinTail: { width: 0, height: 0, borderLeftWidth: 7, borderRightWidth: 7, borderTopWidth: 11, borderLeftColor: "transparent", borderRightColor: "transparent" },
