@@ -1,1 +1,9 @@
-PLACEHOLDER
+--- a/components/social-map-screen.tsx
++++ b/components/social-map-screen.tsx
+@@ -5,7 +5,7 @@
+ import { useAuth } from "@/hooks/use-auth";
+ import { useAppRefresh } from "@/lib/app-refresh";
+ import { fetchMapActivity, filterFriendBrindisMarkers, type FriendCheckinMarker } from "@/lib/friend-checkins";
+-import { computeAdminVenueHotZones, spreadNearbyMarkers, HOT_ZONE_RADIUS_METERS, type HotZoneCluster } from "@/lib/map-hotspots";
++import { computeAdminVenueHotZones, computeHotZoneCluster, haversineMeters, spreadNearbyMarkers, HOT_ZONE_RADIUS_METERS, type HotZoneCluster } from "@/lib/map-hotspots";
+ import { syncProfileLocation } from "@/lib/location-sharing";
