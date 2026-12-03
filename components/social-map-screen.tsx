@@ -5,7 +5,7 @@ import { MapProfileAvatar } from "@/components/map-profile-avatar";
 import { useAuth } from "@/hooks/use-auth";
 import { useAppRefresh } from "@/lib/app-refresh";
 import { fetchMapActivity, filterFriendBrindisMarkers, type FriendCheckinMarker } from "@/lib/friend-checkins";
-import { computeAdminVenueHotZones, spreadNearbyMarkers, HOT_ZONE_RADIUS_METERS, type HotZoneCluster } from "@/lib/map-hotspots";
+import { computeAdminVenueHotZones, computeHotZoneCluster, haversineMeters, spreadNearbyMarkers, HOT_ZONE_RADIUS_METERS, type HotZoneCluster } from "@/lib/map-hotspots";
 import { syncProfileLocation } from "@/lib/location-sharing";
 import { distanceInKm, filterMapVenues, formatVenueDistance, normalizeMapVenue, VENUE_CATEGORIES, VENUE_CATEGORY_LABELS, venueCategoryIcon, venueStatusLabel, type MapVenue, type VenueCategory } from "@/lib/map-venues";
 import { supabase } from "@/lib/supabase";
@@ -35,9 +35,9 @@ const CLEAN_MAP_STYLE = [
 
 // zIndex coherentes: el elemento activo siempre queda arriba y los brindis sobre los locales.
 const Z_HOT_ZONE = 2;
-const Z_VENUE = 10;
-const Z_TOP_VENUE = 12;
-const Z_BRINDIS = 40;
+const Z_BRINDIS = 20;
+const Z_VENUE = 50;
+const Z_TOP_VENUE = 55;
 const Z_SELECTED = 100;
 // Acercamiento al tocar el pin de un local (nivel de calle) y espacio reservado para el
 // encabezado (arriba) y la tarjeta inferior (abajo), de modo que pin y tarjeta se vean.
@@ -91,11 +91,13 @@ export function SocialMapScreen({ useGoogleProvider = false }: SocialMapScreenPr
   const [coordinates, setCoordinates] = useState<Coordinates | null>(null);
   const [visibleRegion, setVisibleRegion] = useState<Region | null>(null);
   const [isActive, setIsActive] = useState(false);
+  const [activeCheckinCoords, setActiveCheckinCoords] = useState<Coordinates | null>(null);
   const [friendMarkers, setFriendMarkers] = useState<FriendCheckinMarker[]>([]);
   const [topVenues, setTopVenues] = useState<TopVenueMarker[]>([]);
   const [venues, setVenues] = useState<MapVenue[]>([]);
   const [selectedVenue, setSelectedVenue] = useState<MapVenue | null>(null);
   const [selectedFriend, setSelectedFriend] = useState<FriendCheckinMarker | null>(null);
+  const [showPublicProfileBadge, setShowPublicProfileBadge] = useState(false);
   const [category, setCategory] = useState<VenueCategory>("all");
   const [permission, setPermission] = useState<Location.PermissionStatus | "checking">("checking");
   const [servicesEnabled, setServicesEnabled] = useState<boolean | null>(null);
@@ -199,9 +201,29 @@ export function SocialMapScreen({ useGoogleProvider = false }: SocialMapScreenPr
     }
   }, [user]);
   const loadActiveState = useCallback(async () => {
-    if (!user) { setIsActive(false); return; }
-    const { data, error } = await supabase.from("checkins").select("id, is_active, expires_at, venues(latitude, longitude)").eq("user_id", user.id).eq("status", "active").eq("is_active", true).gt("expires_at", new Date().toISOString()).limit(1).maybeSingle();
-    if (!error) { setIsActive(Boolean(data)); const venue = data?.venues as { latitude?: number | null; longitude?: number | null } | null; if (venue?.latitude != null && venue?.longitude != null) setCoordinates({ latitude: venue.latitude, longitude: venue.longitude }); }
+    if (!user) {
+      setIsActive(false);
+      setActiveCheckinCoords(null);
+      return;
+    }
+    const { data, error } = await supabase
+      .from("checkins")
+      .select("id, is_active, expires_at, venues(id, name, latitude, longitude)")
+      .eq("user_id", user.id)
+      .eq("status", "active")
+      .eq("is_active", true)
+      .gt("expires_at", new Date().toISOString())
+      .limit(1)
+      .maybeSingle();
+    if (error) return;
+    const active = Boolean(data);
+    setIsActive(active);
+    const venue = data?.venues as { id?: number; name?: string | null; latitude?: number | null; longitude?: number | null } | null;
+    if (active && venue?.latitude != null && venue?.longitude != null) {
+      setActiveCheckinCoords({ latitude: venue.latitude, longitude: venue.longitude });
+    } else {
+      setActiveCheckinCoords(null);
+    }
   }, [user]);
   const scheduleCheckinRefresh = useCallback(() => {
     if (checkinRefreshTimerRef.current) clearTimeout(checkinRefreshTimerRef.current);
@@ -300,6 +322,33 @@ export function SocialMapScreen({ useGoogleProvider = false }: SocialMapScreenPr
     setSelectedFriend(null);
     setSelectedVenue(venue);
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    setShowPublicProfileBadge(false);
+    if (!selectedFriend || !user?.id || selectedFriend.userId === user.id) return;
+    void (async () => {
+      try {
+        const otherId = selectedFriend.userId;
+        const [{ data: profile }, { data: friendshipRows }] = await Promise.all([
+          supabase.from("profiles").select("is_public").eq("id", otherId).maybeSingle(),
+          supabase.from("friendships").select("id, status, user_id, friend_id")
+            .or(`and(user_id.eq.${user.id},friend_id.eq.${otherId}),and(user_id.eq.${otherId},friend_id.eq.${user.id})`)
+            .limit(5),
+        ]);
+        if (cancelled) return;
+        const rows = (friendshipRows ?? []) as { status: string }[];
+        const isFriend = rows.some((row) => row.status === "accepted");
+        const hasPending = rows.some((row) => row.status === "pending");
+        const isPublic = Boolean((profile as { is_public?: boolean } | null)?.is_public);
+        setShowPublicProfileBadge(isPublic && !isFriend && !hasPending);
+      } catch {
+        if (!cancelled) setShowPublicProfileBadge(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [selectedFriend, user?.id]);
+
   const handleFriendPress = useCallback((friend: FriendCheckinMarker) => {
     setSelectedVenue(null);
     setSelectedFriend(friend);
@@ -343,17 +392,18 @@ export function SocialMapScreen({ useGoogleProvider = false }: SocialMapScreenPr
     [friendMarkers, user?.id],
   );
   const selfBrindisMarker = useMemo(() => {
-    if (!isActive || !user || !coordinates) return null;
+    const pin = activeCheckinCoords ?? coordinates;
+    if (!isActive || !user || !pin) return null;
     return {
       id: -1,
       userId: user.id,
       name: "Tú",
       venueName: "Tu brindis",
-      latitude: coordinates.latitude,
-      longitude: coordinates.longitude,
+      latitude: pin.latitude,
+      longitude: pin.longitude,
       createdAt: new Date().toISOString(),
     } satisfies FriendCheckinMarker;
-  }, [coordinates, isActive, user]);
+  }, [activeCheckinCoords, coordinates, isActive, user]);
   const brindisPoints = useMemo(() => {
     const points = activeFriendMarkers.map((m) => ({ id: m.id, latitude: m.latitude, longitude: m.longitude }));
     if (selfBrindisMarker) {
@@ -382,7 +432,28 @@ export function SocialMapScreen({ useGoogleProvider = false }: SocialMapScreenPr
     [adminVenueAnchors, brindisPoints],
   );
 
-  const displayHotZones: HotZoneCluster[] = adminVenueHotZones.length ? adminVenueHotZones : [];
+  const displayHotZones: HotZoneCluster[] = useMemo(() => {
+    if (adminVenueHotZones.length) return adminVenueHotZones;
+    const peer = computeHotZoneCluster(brindisPoints, HOT_ZONE_RADIUS_METERS, 3);
+    if (!peer) return [];
+    let nearest: (typeof adminVenueAnchors)[number] | null = null;
+    let nearestDist = Number.POSITIVE_INFINITY;
+    for (const venue of adminVenueAnchors) {
+      const meters = haversineMeters(peer.center, venue);
+      if (meters <= HOT_ZONE_RADIUS_METERS && meters < nearestDist) {
+        nearestDist = meters;
+        nearest = venue;
+      }
+    }
+    if (!nearest) return [];
+    return [{
+      ...peer,
+      center: { latitude: nearest.latitude, longitude: nearest.longitude },
+      radiusMeters: HOT_ZONE_RADIUS_METERS,
+      venueId: nearest.id,
+      venueName: nearest.name,
+    }];
+  }, [adminVenueHotZones, adminVenueAnchors, brindisPoints]);
 
   const spreadBrindisMarkers = useMemo(() => {
     // Un marcador visible por userId (el propio Brindis tiene prioridad).
@@ -552,10 +623,40 @@ export function SocialMapScreen({ useGoogleProvider = false }: SocialMapScreenPr
         {selectedVenue.admin_photo_url ? <ExpoImage source={{ uri: selectedVenue.admin_photo_url }} cachePolicy="memory-disk" contentFit="cover" style={styles.previewImage} /> : <View style={[styles.previewImage, styles.previewPlaceholder, { backgroundColor: venueColor(selectedVenue.category) }]}><MaterialIcons name="place" size={34} color="#FFFFFF" /></View>}
         <View style={styles.previewContent}><View style={styles.previewTitleRow}><Text numberOfLines={1} style={[styles.previewTitle, { color: colors.foreground }]}>{selectedVenue.name}</Text><Pressable onPress={(event) => { event.stopPropagation(); dismissVenuePreview(); }} accessibilityRole="button" accessibilityLabel="Cerrar vista previa" hitSlop={8}><MaterialIcons name="close" size={20} color={colors.muted} /></Pressable></View><Text style={[styles.previewMeta, { color: colors.muted }]}>{venueStatusLabel(selectedVenue.status)} · {distanceLabel}</Text><Text style={[styles.previewMeta, { color: colors.muted }]}>{selectedVenue.rating != null ? `★ ${selectedVenue.rating.toFixed(1)}` : "Sin calificación"}{selectedVenue.opening_hours ? ` · ${selectedVenue.opening_hours}` : ""}</Text>{selectedVenue.active_promotion ? <View style={styles.promoBadge}><Text style={styles.promoText}>{selectedVenue.active_promotion}</Text></View> : null}<Text style={[styles.openHint, { color: colors.primary }]}>Ver perfil del local →</Text></View>
       </Pressable> : null}
-      {selectedFriend ? <View accessibilityRole="summary" accessibilityLabel={`Brindis activo de ${selectedFriend.name}`} style={[styles.previewCard, { bottom: insets.bottom + 92, backgroundColor: colors.surface }]}>
-        <MapProfileAvatar userId={selectedFriend.userId} selfUserId={user?.id ?? null} name={selectedFriend.name} size={106} radius={17} backgroundColor={`${colors.primary}18`} accentColor={colors.primary} />
-        <View style={styles.previewContent}><View style={styles.previewTitleRow}><Text numberOfLines={1} style={[styles.previewTitle, { color: colors.foreground }]}>{selectedFriend.name}</Text><Pressable onPress={() => setSelectedFriend(null)} accessibilityRole="button" accessibilityLabel="Cerrar brindis seleccionado" hitSlop={8}><MaterialIcons name="close" size={20} color={colors.muted} /></Pressable></View><Text style={[styles.previewMeta, { color: colors.muted }]}>Brindis activo · {selectedFriend.venueName}</Text><Text style={[styles.openHint, { color: colors.primary }]}>Activo desde {new Date(selectedFriend.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</Text></View>
-      </View> : null}
+      {selectedFriend ? (
+        <View accessibilityRole="summary" accessibilityLabel={`Brindis activo de ${selectedFriend.name}`} style={[styles.previewCard, { bottom: insets.bottom + 92, backgroundColor: colors.surface }]}>
+          <Pressable
+            onPress={() => {
+              if (selectedFriend.userId === user?.id) return;
+              router.push({ pathname: "/profile/[id]", params: { id: selectedFriend.userId } });
+            }}
+            accessibilityRole="button"
+            accessibilityLabel={selectedFriend.userId === user?.id ? "Tu foto de perfil" : `Ver perfil de ${selectedFriend.name}`}
+            disabled={selectedFriend.userId === user?.id}
+            style={styles.previewAvatarTap}
+          >
+            <MapProfileAvatar userId={selectedFriend.userId} selfUserId={user?.id ?? null} name={selectedFriend.name} size={106} radius={17} backgroundColor={`${colors.primary}18`} accentColor={colors.primary} />
+            {showPublicProfileBadge ? (
+              <View style={styles.publicProfileBadge} pointerEvents="none">
+                <Text style={styles.publicProfileBadgeText}>Perfil público</Text>
+              </View>
+            ) : null}
+          </Pressable>
+          <View style={styles.previewContent}>
+            <View style={styles.previewTitleRow}>
+              <Text numberOfLines={1} style={[styles.previewTitle, { color: colors.foreground }]}>{selectedFriend.name}</Text>
+              <Pressable onPress={() => setSelectedFriend(null)} accessibilityRole="button" accessibilityLabel="Cerrar brindis seleccionado" hitSlop={8}>
+                <MaterialIcons name="close" size={20} color={colors.muted} />
+              </Pressable>
+            </View>
+            <Text style={[styles.previewMeta, { color: colors.muted }]}>Brindis activo · {selectedFriend.venueName}</Text>
+            <Text style={[styles.openHint, { color: colors.primary }]}>Activo desde {new Date(selectedFriend.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</Text>
+            {selectedFriend.userId !== user?.id ? (
+              <Text style={[styles.openHint, { color: colors.primary, marginTop: 4 }]}>Toca la foto para ver el perfil</Text>
+            ) : null}
+          </View>
+        </View>
+      ) : null}
 
       {!coordinates ? (
         <View style={[styles.permissionCard, { bottom: insets.bottom + 32 }]}>
@@ -616,6 +717,9 @@ const styles = StyleSheet.create({
   hotZoneLabel: { paddingHorizontal: 13, paddingVertical: 8, borderRadius: 999, backgroundColor: "rgba(3, 8, 18, 0.92)", borderWidth: 1, borderColor: "rgba(248, 113, 113, 0.65)" },
   hotZoneLabelText: { color: "#FFF7F7", fontSize: 13, fontWeight: "900" },
   previewCard: { position: "absolute", left: 16, right: 16, minHeight: 126, borderRadius: 24, padding: 10, flexDirection: "row", gap: 12, shadowColor: "#000", shadowOpacity: 0.24, shadowRadius: 16, shadowOffset: { width: 0, height: 8 }, elevation: 9 },
+  previewAvatarTap: { position: "relative", width: 106, height: 106 },
+  publicProfileBadge: { position: "absolute", left: 4, bottom: 4, maxWidth: 98, paddingHorizontal: 6, paddingVertical: 3, borderRadius: 8, backgroundColor: "rgba(3, 8, 18, 0.88)", borderWidth: 1, borderColor: "rgba(252, 76, 2, 0.55)" },
+  publicProfileBadgeText: { color: "#FFD8C2", fontSize: 9, fontWeight: "800", letterSpacing: 0.2 },
   previewImage: { width: 106, height: 106, borderRadius: 17 },
   previewPlaceholder: { alignItems: "center", justifyContent: "center" },
   previewContent: { flex: 1, paddingVertical: 3 },

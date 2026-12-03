@@ -3,6 +3,7 @@ import { ScreenContainer } from "@/components/screen-container";
 import { useColors } from "@/hooks/use-colors";
 import { useAuth } from "@/hooks/use-auth";
 import { useAppRefresh } from "@/lib/app-refresh";
+import { mapProfileAvatarLoader } from "@/lib/map-profile-avatar-client";
 import { supabase } from "@/lib/supabase";
 import { clearProfileLocation } from "@/lib/location-sharing";
 import { useCallback, useEffect, useState } from "react";
@@ -177,7 +178,10 @@ export default function ProfileScreen() {
         throw new Error("La imagen se subió, pero Supabase no confirmó la actualización del perfil.");
       }
       const bustedUrl = `${publicUrl}${publicUrl.includes("?") ? "&" : "?"}t=${Date.now()}`;
-      if (kind === "avatar") setAvatarUrl(bustedUrl);
+      if (kind === "avatar") {
+        setAvatarUrl(bustedUrl);
+        mapProfileAvatarLoader.invalidate(user.id);
+      }
       else setCoverUrl(bustedUrl);
       const previousReference = parseStorageReference(previousUrl);
       const safePreviousPrefix = `${user.id}/profile/${kind}_`;
