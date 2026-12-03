@@ -1,4 +1,5 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { AppState, type AppStateStatus } from "react-native";
 
 export type ChatMessageKind = "text" | "story_reaction" | "story_reply" | "story_quick_reaction";
 
@@ -9,6 +10,7 @@ export type CachedChatMessage = {
   body: string;
   created_at: string;
   read_at: string | null;
+  delivered_at?: string | null;
   client_message_id?: string | null;
   pending?: boolean;
   mutationStatus?: "failed";
@@ -20,6 +22,8 @@ export type CachedChatMessage = {
   media_path?: string | null;
   media_type?: string | null;
   media_url?: string | null;
+  media_width?: number | null;
+  media_height?: number | null;
   reply_to_message_id?: string | null;
   reply_to_body?: string | null;
   reply_to_sender_id?: string | null;
@@ -37,15 +41,20 @@ export type CachedConversation = {
   unread: number;
 };
 
-type PersistedChatStore = {
-  inbox: CachedConversation[];
-  conversations: Record<string, CachedChatMessage[]>;
-  drafts: Record<string, string>;
+type LegacyPersistedChatStore = {
+  inbox?: CachedConversation[];
+  conversations?: Record<string, CachedChatMessage[]>;
+  drafts?: Record<string, string>;
 };
 
-const STORAGE_PREFIX = "junta2:chat-store:v1:";
-const MAX_CACHED_MESSAGES = 50;
+const LEGACY_PREFIX = "junta2:chat-store:v1:";
+const INBOX_PREFIX = "junta2:chat-inbox:v2:";
+const DRAFTS_PREFIX = "junta2:chat-drafts:v2:";
+const CONV_PREFIX = "junta2:chat:v2:";
+export const MAX_CACHED_MESSAGES = 80;
+const MAX_INBOX = 300;
 const PENDING_MESSAGE_TTL_MS = 30_000;
+const PERSIST_DEBOUNCE_MS = 600;
 
 let activeScope: string | null = null;
 let hydrationGeneration = 0;
@@ -53,77 +62,201 @@ let persistTimer: ReturnType<typeof setTimeout> | null = null;
 let inboxCache: CachedConversation[] = [];
 const conversationCache = new Map<string, CachedChatMessage[]>();
 const draftsByPeerId = new Map<string, string>();
+const dirtyPeers = new Set<string>();
+let inboxDirty = false;
+let draftsDirty = false;
+const hydratedPeers = new Set<string>();
 const inboxListeners = new Set<(items: CachedConversation[]) => void>();
+let appStateBound = false;
+
+function inboxKey(scope: string) {
+  return `${INBOX_PREFIX}${scope}`;
+}
+function draftsKey(scope: string) {
+  return `${DRAFTS_PREFIX}${scope}`;
+}
+function conversationKey(scope: string, peerId: string) {
+  return `${CONV_PREFIX}${scope}:${peerId}`;
+}
 
 function notifyInboxListeners() {
   const snapshot = inboxCache;
   for (const listener of inboxListeners) {
-    try { listener(snapshot); } catch { /* ignore */ }
+    try {
+      listener(snapshot);
+    } catch {
+      /* ignore */
+    }
   }
+}
+
+export function expireStalePendingMessages(messages: CachedChatMessage[], now = Date.now()) {
+  return messages.map((message) => {
+    if (!message.pending || message.mutationStatus === "failed") return message;
+    const created = new Date(message.created_at).getTime();
+    if (!Number.isFinite(created) || now - created < PENDING_MESSAGE_TTL_MS) return message;
+    return { ...message, pending: false, mutationStatus: "failed" as const };
+  });
+}
+
+async function migrateLegacyIfNeeded(scope: string) {
+  const legacyRaw = await AsyncStorage.getItem(`${LEGACY_PREFIX}${scope}`);
+  if (!legacyRaw) return;
+  try {
+    const parsed = JSON.parse(legacyRaw) as LegacyPersistedChatStore;
+    const inbox = Array.isArray(parsed.inbox) ? parsed.inbox.slice(0, MAX_INBOX) : [];
+    const drafts =
+      parsed.drafts && typeof parsed.drafts === "object" && !Array.isArray(parsed.drafts) ? parsed.drafts : {};
+    const conversations =
+      parsed.conversations && typeof parsed.conversations === "object" && !Array.isArray(parsed.conversations)
+        ? parsed.conversations
+        : {};
+    await AsyncStorage.setItem(inboxKey(scope), JSON.stringify(inbox));
+    await AsyncStorage.setItem(draftsKey(scope), JSON.stringify(drafts));
+    await Promise.all(
+      Object.entries(conversations).map(([peerId, messages]) => {
+        if (!Array.isArray(messages)) return Promise.resolve();
+        return AsyncStorage.setItem(
+          conversationKey(scope, peerId),
+          JSON.stringify(expireStalePendingMessages(messages).slice(0, MAX_CACHED_MESSAGES)),
+        );
+      }),
+    );
+    await AsyncStorage.removeItem(`${LEGACY_PREFIX}${scope}`);
+  } catch {
+    /* blob legado inválido */
+  }
+}
+
+async function writePersistNow() {
+  if (!activeScope) return;
+  const scope = activeScope;
+  const ops: Promise<unknown>[] = [];
+  if (inboxDirty) {
+    ops.push(AsyncStorage.setItem(inboxKey(scope), JSON.stringify(inboxCache.slice(0, MAX_INBOX))));
+    inboxDirty = false;
+  }
+  if (draftsDirty) {
+    const drafts: Record<string, string> = {};
+    for (const [peerId, draft] of draftsByPeerId) drafts[peerId] = draft;
+    ops.push(AsyncStorage.setItem(draftsKey(scope), JSON.stringify(drafts)));
+    draftsDirty = false;
+  }
+  for (const peerId of [...dirtyPeers]) {
+    const messages = conversationCache.get(peerId) ?? [];
+    ops.push(
+      AsyncStorage.setItem(conversationKey(scope, peerId), JSON.stringify(messages.slice(0, MAX_CACHED_MESSAGES))),
+    );
+    dirtyPeers.delete(peerId);
+  }
+  if (ops.length) await Promise.all(ops.map((p) => p.catch(() => undefined)));
 }
 
 function schedulePersist() {
   if (!activeScope) return;
   if (persistTimer) clearTimeout(persistTimer);
   persistTimer = setTimeout(() => {
-    const conversations: Record<string, CachedChatMessage[]> = {};
-    for (const [peerId, messages] of conversationCache) {
-      conversations[peerId] = messages.slice(0, MAX_CACHED_MESSAGES);
-    }
-    const drafts: Record<string, string> = {};
-    for (const [peerId, draft] of draftsByPeerId) drafts[peerId] = draft;
-    void AsyncStorage.setItem(
-      `${STORAGE_PREFIX}${activeScope}`,
-      JSON.stringify({ inbox: inboxCache.slice(0, 300), conversations, drafts }),
-    ).catch(() => undefined);
-  }, 50);
+    persistTimer = null;
+    void writePersistNow();
+  }, PERSIST_DEBOUNCE_MS);
+}
+
+export async function flushChatStorePersist() {
+  if (persistTimer) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+  }
+  await writePersistNow();
+}
+
+function ensureAppStateFlush() {
+  if (appStateBound) return;
+  appStateBound = true;
+  AppState.addEventListener("change", (next: AppStateStatus) => {
+    if (next === "background" || next === "inactive") void flushChatStorePersist();
+  });
 }
 
 export async function hydrateChatStore(scope: string) {
-  if (activeScope === scope && (inboxCache.length > 0 || conversationCache.size > 0)) return;
+  ensureAppStateFlush();
+  if (activeScope === scope && (inboxCache.length > 0 || conversationCache.size > 0 || draftsByPeerId.size > 0)) {
+    return;
+  }
   const generation = ++hydrationGeneration;
   activeScope = scope;
   inboxCache = [];
   conversationCache.clear();
   draftsByPeerId.clear();
+  hydratedPeers.clear();
+  dirtyPeers.clear();
+  inboxDirty = false;
+  draftsDirty = false;
+  await migrateLegacyIfNeeded(scope);
+  if (generation !== hydrationGeneration || activeScope !== scope) return;
   try {
-    const raw = await AsyncStorage.getItem(`${STORAGE_PREFIX}${scope}`);
+    const [inboxRaw, draftsRaw] = await Promise.all([
+      AsyncStorage.getItem(inboxKey(scope)),
+      AsyncStorage.getItem(draftsKey(scope)),
+    ]);
     if (generation !== hydrationGeneration || activeScope !== scope) return;
-    if (!raw) return;
-    const parsed = JSON.parse(raw) as Partial<PersistedChatStore>;
-    inboxCache = Array.isArray(parsed.inbox) ? parsed.inbox : [];
-    const conversations =
-      parsed.conversations && typeof parsed.conversations === "object" && !Array.isArray(parsed.conversations)
-        ? parsed.conversations
-        : {};
-    const drafts =
-      parsed.drafts && typeof parsed.drafts === "object" && !Array.isArray(parsed.drafts) ? parsed.drafts : {};
-    for (const [peerId, messages] of Object.entries(conversations)) {
-      if (Array.isArray(messages)) conversationCache.set(peerId, expireStalePendingMessages(messages).slice(0, MAX_CACHED_MESSAGES));
+    if (inboxRaw) {
+      const parsed = JSON.parse(inboxRaw) as unknown;
+      inboxCache = Array.isArray(parsed) ? (parsed as CachedConversation[]) : [];
     }
-    for (const [peerId, draft] of Object.entries(drafts)) {
-      if (typeof draft === "string" && draft) draftsByPeerId.set(peerId, draft);
+    if (draftsRaw) {
+      const parsed = JSON.parse(draftsRaw) as Record<string, string>;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        for (const [peerId, draft] of Object.entries(parsed)) {
+          if (typeof draft === "string" && draft) draftsByPeerId.set(peerId, draft);
+        }
+      }
     }
     notifyInboxListeners();
-  } catch { /* ignore */ }
+  } catch {
+    inboxCache = [];
+  }
 }
 
-export function expireStalePendingMessages(messages: CachedChatMessage[], now = Date.now()) {
-  return messages.map((message) => {
-    if (!message.pending) return message;
-    const age = now - new Date(message.created_at).getTime();
-    return age > PENDING_MESSAGE_TTL_MS
-      ? { ...message, pending: false, mutationStatus: "failed" as const }
-      : message;
-  });
+export async function hydrateConversation(scope: string, peerId: string) {
+  if (!peerId) return;
+  if (activeScope !== scope) await hydrateChatStore(scope);
+  if (hydratedPeers.has(peerId) && conversationCache.has(peerId)) return;
+  try {
+    const raw = await AsyncStorage.getItem(conversationKey(scope, peerId));
+    if (activeScope !== scope) return;
+    if (raw) {
+      const parsed = JSON.parse(raw) as unknown;
+      const messages = Array.isArray(parsed)
+        ? expireStalePendingMessages(parsed as CachedChatMessage[]).slice(0, MAX_CACHED_MESSAGES)
+        : [];
+      conversationCache.set(peerId, messages);
+    } else if (!conversationCache.has(peerId)) {
+      conversationCache.set(peerId, []);
+    }
+    hydratedPeers.add(peerId);
+  } catch {
+    if (!conversationCache.has(peerId)) conversationCache.set(peerId, []);
+    hydratedPeers.add(peerId);
+  }
 }
 
-export function getCachedInbox() { return inboxCache; }
+export function getCachedInbox() {
+  return inboxCache;
+}
 
 export function setCachedInbox(items: CachedConversation[]) {
-  inboxCache = items;
+  inboxCache = items.slice(0, MAX_INBOX);
+  inboxDirty = true;
   schedulePersist();
   notifyInboxListeners();
+}
+
+export function subscribeInbox(listener: (items: CachedConversation[]) => void) {
+  inboxListeners.add(listener);
+  listener(inboxCache);
+  return () => {
+    inboxListeners.delete(listener);
+  };
 }
 
 export function markInboxConversationRead(otherId: string) {
@@ -133,42 +266,49 @@ export function markInboxConversationRead(otherId: string) {
     changed = true;
     return { ...item, unread: 0 };
   });
-  if (changed) { schedulePersist(); notifyInboxListeners(); }
+  if (changed) {
+    inboxDirty = true;
+    schedulePersist();
+    notifyInboxListeners();
+  }
 }
 
 export function getUnreadConversationsCount() {
   return inboxCache.reduce((sum, item) => sum + (item.unread > 0 ? 1 : 0), 0);
 }
 
-export function subscribeInbox(listener: (items: CachedConversation[]) => void) {
-  inboxListeners.add(listener);
-  listener(inboxCache);
-  return () => { inboxListeners.delete(listener); };
-}
-
-export function getCachedConversation(otherId: string) {
+export function getCachedMessagesSync(otherId: string) {
   return conversationCache.get(otherId) ?? [];
 }
 
-export function getCachedMessagesSync(otherId: string) {
+export async function getCachedConversation(otherId: string) {
+  if (activeScope && !hydratedPeers.has(otherId)) {
+    await hydrateConversation(activeScope, otherId);
+  }
   return conversationCache.get(otherId) ?? [];
 }
 
 export function setCachedConversation(otherId: string, messages: CachedChatMessage[]) {
   conversationCache.set(otherId, messages.slice(0, MAX_CACHED_MESSAGES));
+  hydratedPeers.add(otherId);
+  dirtyPeers.add(otherId);
   schedulePersist();
 }
 
-export function getDraft(otherId: string) { return draftsByPeerId.get(otherId) ?? ""; }
+export function getDraft(otherId: string) {
+  return draftsByPeerId.get(otherId) ?? "";
+}
 
 export function setDraft(otherId: string, draft: string) {
   if (draft) draftsByPeerId.set(otherId, draft);
   else draftsByPeerId.delete(otherId);
+  draftsDirty = true;
   schedulePersist();
 }
 
 export function clearDraft(otherId: string) {
   draftsByPeerId.delete(otherId);
+  draftsDirty = true;
   schedulePersist();
 }
 
@@ -221,7 +361,12 @@ export function clearChatStore() {
   inboxCache = [];
   conversationCache.clear();
   draftsByPeerId.clear();
+  hydratedPeers.clear();
+  dirtyPeers.clear();
+  inboxDirty = false;
+  draftsDirty = false;
   activeScope = null;
   hydrationGeneration += 1;
   if (persistTimer) clearTimeout(persistTimer);
+  persistTimer = null;
 }
