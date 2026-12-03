@@ -20,6 +20,8 @@ export function createMapProfileAvatarLoader(
   const now = options.now ?? (() => Date.now());
   const cache = new Map<string, Entry>();
   const inFlight = new Map<string, Promise<string | null>>();
+  const listeners = new Set<(revision: number) => void>();
+  let revision = 0;
 
   const fresh = (entry: Entry | undefined) => (entry && now() - entry.at < ttlMs ? entry : undefined);
 
@@ -53,6 +55,23 @@ export function createMapProfileAvatarLoader(
     invalidate(userId?: string) {
       if (userId) cache.delete(userId);
       else cache.clear();
+      revision += 1;
+      for (const listener of listeners) {
+        try {
+          listener(revision);
+        } catch {
+          /* ignore */
+        }
+      }
+    },
+    getRevision() {
+      return revision;
+    },
+    subscribe(listener: (revision: number) => void) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
     },
   };
 }
