@@ -53,6 +53,18 @@ describe("Mapa: Haversine y zona caliente 25 m en locales admin", () => {
     expect(computeAdminVenueHotZones([venue], farPeople)).toEqual([]);
   });
 
+  it("cuenta 3 brindis en el pin del local admin", () => {
+    const venue = { id: 7, name: "Bar", latitude: 10.5, longitude: -66.9 };
+    const people = [
+      { id: 1, latitude: venue.latitude, longitude: venue.longitude },
+      { id: 2, latitude: venue.latitude, longitude: venue.longitude },
+      { id: 3, latitude: venue.latitude, longitude: venue.longitude },
+    ];
+    const zones = computeAdminVenueHotZones([venue], people, 25, 3);
+    expect(zones).toHaveLength(1);
+    expect(zones[0].count).toBe(3);
+  });
+
   it("el mapa usa hot zones ancladas a locales admin", () => {
     expect(mapSource).toContain("computeAdminVenueHotZones");
     expect(mapSource).toContain("displayHotZones");
@@ -101,12 +113,13 @@ describe("Mapa: separación y selección de marcadores Brindis", () => {
     expect(spread.every((m) => m.spreadGroupSize === 1)).toBe(true);
   });
 
-  it("el mapa usa spreadBrindisMarkers y título en primer toque", () => {
+  it("el mapa usa spreadBrindisMarkers y toque único por onPress", () => {
     expect(mapSource).toContain("spreadBrindisMarkers");
     expect(mapSource).toContain("spreadNearbyMarkers");
-    expect(mapSource).toContain("title={friend.name}");
-    expect(mapSource).toContain("title={venue.name}");
-    expect(mapSource).toContain("onPress={() => handleVenuePress(venue)}");
+    expect(mapSource).not.toContain("title={friend.name}");
+    expect(mapSource).not.toContain("title={venue.name}");
+    expect(mapSource).not.toContain("onSelect=");
+    expect(mapSource).toContain("moveOnMarkerPress={false}");
     expect(mapSource).not.toContain("my-active-checkin");
   });
 });
