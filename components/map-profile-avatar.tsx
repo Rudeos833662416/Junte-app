@@ -31,6 +31,9 @@ export function MapProfileAvatar({
 }: Props) {
   const [url, setUrl] = useState<string | null>(() => mapProfileAvatarLoader.peek(userId) ?? null);
   const [failed, setFailed] = useState(false);
+  const [cacheRevision, setCacheRevision] = useState(() => mapProfileAvatarLoader.getRevision());
+
+  useEffect(() => mapProfileAvatarLoader.subscribe(setCacheRevision), []);
 
   useEffect(() => {
     let cancelled = false;
@@ -43,7 +46,7 @@ export function MapProfileAvatar({
     return () => {
       cancelled = true;
     };
-  }, [selfUserId, userId]);
+  }, [selfUserId, userId, cacheRevision]);
 
   const showImage = Boolean(url) && !failed;
 
