@@ -5,10 +5,15 @@ import { Platform } from "react-native";
 import * as ImageManipulator from "expo-image-manipulator";
 import { supabase, SUPABASE_ANON_KEY, SUPABASE_URL } from "@/lib/supabase";
 import { getCachedSignedUrl } from "@/lib/signed-url-cache";
+import { describeStorageRejection, isStorageClientDuplicate, isStorageDuplicate, StorageUploadError } from "@/lib/storage-errors";
+import { assertMediaReadable, normalizeStoryMediaError, StoryMediaError } from "@/lib/story-media-staging";
 
 export type VerifiedMediaKind = "image" | "video";
 export const STORAGE_CACHE_CONTROL = "31536000";
 export type ImageUploadKind = "avatar" | "cover" | "story" | "collage" | "feed" | "generic";
+
+/** Una subida que no responde en este tiempo se corta y se trata como fallo de red reintentable. */
+const UPLOAD_TIMEOUT_MS = 120_000;
 
 const IMAGE_LIMITS: Record<ImageUploadKind, { maxWidth: number; quality: number }> = {
   avatar: { maxWidth: 160, quality: 0.75 },
@@ -22,11 +27,18 @@ const IMAGE_LIMITS: Record<ImageUploadKind, { maxWidth: number; quality: number 
 const inFlightDownloads = new Map<string, Promise<string | null>>();
 
 export async function compressImageForUpload(uri: string, kind: ImageUploadKind = "generic"): Promise<{ uri: string; mimeType: "image/jpeg" }> {
+  // Comprobamos el archivo ANTES de decodificarlo: si el origen desapareció (caché del selector
+  // vaciada) el usuario ve un mensaje claro en vez de "Loading bitmap failed".
+  await assertMediaReadable(uri);
   const { maxWidth, quality } = IMAGE_LIMITS[kind];
-  const context = ImageManipulator.ImageManipulator.manipulate(uri).resize({ width: maxWidth });
-  const image = await context.renderAsync();
-  const result = await image.saveAsync({ compress: quality, format: ImageManipulator.SaveFormat.JPEG });
-  return { uri: result.uri, mimeType: "image/jpeg" };
+  try {
+    const context = ImageManipulator.ImageManipulator.manipulate(uri).resize({ width: maxWidth });
+    const image = await context.renderAsync();
+    const result = await image.saveAsync({ compress: quality, format: ImageManipulator.SaveFormat.JPEG });
+    return { uri: result.uri, mimeType: "image/jpeg" };
+  } catch (error) {
+    throw normalizeStoryMediaError(error);
+  }
 }
 
 function publicStorageUrl(bucket: string, path: string) {
@@ -54,16 +66,47 @@ export async function verifyPublicStorageUrl(bucket: string, path: string, kind:
 }
 
 async function uploadWithExpoFetch(bucket: string, path: string, uri: string, mimeType: string, accessToken: string) {
-  const file = new File(uri);
-  if (!file.exists || !file.size) throw new Error("El archivo seleccionado no está disponible en el dispositivo.");
+  let file: File;
+  try {
+    file = new File(uri);
+  } catch {
+    throw new StoryMediaError("unreadable");
+  }
+  if (!file.exists) throw new StoryMediaError("source_missing");
+  if (!file.size) throw new StoryMediaError("unreadable");
+
   const encodedPath = path.split("/").map(encodeURIComponent).join("/");
   const uploadUrl = `${SUPABASE_URL.replace(/\/$/, "")}/storage/v1/object/${encodeURIComponent(bucket)}/${encodedPath}`;
-  const response = await expoFetch(uploadUrl, { method: "POST", headers: { Authorization: `Bearer ${accessToken}`, apikey: SUPABASE_ANON_KEY, "Content-Type": mimeType, "Cache-Control": STORAGE_CACHE_CONTROL, "x-upsert": "false" }, body: file });
-  const body = await response.text();
-  if (!response.ok && response.status !== 409) {
-    let detail = "";
-    try { const parsed = JSON.parse(body || "{}"); detail = parsed.message || parsed.error || parsed.statusCode || ""; } catch { detail = body.slice(0, 180); }
-    throw new Error(`Storage rechazó el archivo (${response.status})${detail ? `: ${detail}` : ". Revisa los permisos del bucket."}`);
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), UPLOAD_TIMEOUT_MS);
+  let status = 0;
+  let ok = false;
+  let body = "";
+  try {
+    const response = await expoFetch(uploadUrl, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${accessToken}`, apikey: SUPABASE_ANON_KEY, "Content-Type": mimeType, "Cache-Control": STORAGE_CACHE_CONTROL, "x-upsert": "false" },
+      body: file,
+      signal: controller.signal,
+    });
+    status = response.status;
+    ok = response.ok;
+    body = await response.text();
+  } catch (error) {
+    if (controller.signal.aborted) {
+      throw new StorageUploadError("La subida tardó demasiado. Revisa tu conexión e inténtalo de nuevo.", 408);
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+
+  if (!ok) {
+    // Idempotente: la ruta incluye el id único de la publicación, así que "ya existe" significa
+    // que una subida anterior de ESTA publicación sí llegó. Continuar en vez de bloquear el reintento.
+    if (isStorageDuplicate(status, body)) return body || "{}";
+    throw new StorageUploadError(describeStorageRejection(status, body), status);
   }
   return body || "{}";
 }
@@ -74,7 +117,7 @@ export async function uploadUriToStorage(bucket: string, path: string, uri: stri
     if (!response.ok) throw new Error("No se pudo leer el archivo seleccionado.");
     const blob = await response.blob();
     const result = await supabase.storage.from(bucket).upload(path, blob, { contentType: mimeType, cacheControl: STORAGE_CACHE_CONTROL, upsert: false });
-    if (result.error && (result.error as { status?: number }).status !== 409) throw result.error;
+    if (result.error && !isStorageClientDuplicate(result.error)) throw result.error;
     return result;
   }
   const { data: sessionData, error: sessionError } = await supabase.auth.getSession();

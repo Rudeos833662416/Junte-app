@@ -14,6 +14,7 @@ import { LinearGradient } from "expo-linear-gradient";
 import { useVideoPlayer, VideoView } from "expo-video";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useStoryUploadQueue } from "@/lib/story-upload-queue";
+import { pruneStoryStaging, removeStagedStoryMedia, stageStoryMedia, StoryMediaError } from "@/lib/story-media-staging";
 import { StoryVideoEditor, type StoryVideoEditorResult } from "@/components/story-video-editor";
 import { setActiveStoryUserId } from "@/lib/push-notifications";
 import { resolveCachedVideoUri } from "@/lib/video-cache";
@@ -194,7 +195,9 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
   const hasLoadedStoriesOnce = useRef(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const { jobs, enqueue, retry } = useStoryUploadQueue();
+  const { jobs, enqueue, retry, remove } = useStoryUploadQueue();
+  const jobsRef = useRef(jobs);
+  jobsRef.current = jobs;
   const userUploadJobs = useMemo(() => jobs.filter((job) => job.userId === user?.id), [jobs, user?.id]);
   const optimisticJobIdsRef = useRef(new Map<number, string>());
   const activeUpload = userUploadJobs.find((job) => job.status === "queued" || job.status === "uploading");
@@ -565,6 +568,28 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
     refreshTimerRef.current = null;
   }, []);
 
+  useEffect(() => {
+    // Al abrir la pantalla se borran las copias temporales de Estados que ya no necesita ningún
+    // envío (más de 7 días y no referenciadas por la cola).
+    void pruneStoryStaging({ keep: jobsRef.current.map((job) => job.uri) });
+  }, []);
+
+  // Copia el archivo elegido a un directorio propio de la app ANTES de encolarlo y comprueba que
+  // existe y se puede leer. El selector deja los archivos en cache/ImagePicker/…, que el sistema
+  // puede vaciar; si el envío se reintenta después, la decodificación fallaba con
+  // "Loading bitmap failed". Devuelve null (con un aviso claro) si no se pudo preparar.
+  const stageStoryMediaOrAlert = async (sourceUri: string, kind: "image" | "video", maxBytes?: number) => {
+    try {
+      return (await stageStoryMedia(sourceUri, kind, { maxBytes })).uri;
+    } catch (error) {
+      Alert.alert(
+        "No se pudo preparar el archivo",
+        error instanceof StoryMediaError ? error.message : "No pudimos leer el archivo. Vuelve a elegirlo.",
+      );
+      return null;
+    }
+  };
+
   const openStoryPicker = () => {
     Alert.alert("Añadir estado", undefined, [
       { text: "Galería (Foto o Vídeo)", onPress: () => void pickMedia() },
@@ -577,12 +602,14 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
             const res = await ImagePicker.launchCameraAsync({ mediaTypes: ["images", "videos"], quality: 0.78, videoMaxDuration: MAX_STORY_DURATION_SECONDS });
             if (res.canceled || !res.assets[0]) return;
             const a = res.assets[0];
+            const stagedUri = await stageStoryMediaOrAlert(a.uri, a.type === "video" ? "video" : "image", a.type === "video" ? MAX_STORY_VIDEO_BYTES * 3 : undefined);
+            if (!stagedUri) return;
             if (a.type === "video") {
               const d = a.duration ?? 90_000;
-              setVideoEditor({ uri: a.uri, durationMs: d, fileSizeBytes: a.fileSize ?? 0, autoTrimBanner: d > MAX_STORY_DURATION_SECONDS * 1000 });
+              setVideoEditor({ uri: stagedUri, durationMs: d, fileSizeBytes: a.fileSize ?? 0, autoTrimBanner: d > MAX_STORY_DURATION_SECONDS * 1000 });
               return;
             }
-            setSelectedMedia({ uri: a.uri, mimeType: a.mimeType ?? "image/jpeg", type: "image", name: a.fileName ?? `story_${Date.now()}.jpg` });
+            setSelectedMedia({ uri: stagedUri, mimeType: a.mimeType ?? "image/jpeg", type: "image", name: a.fileName ?? `story_${Date.now()}.jpg` });
           } catch { Alert.alert("Error", "No se pudo abrir la cámara."); }
         },
       },
@@ -601,8 +628,9 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
 
       if (!result.canceled && result.assets[0]) {
         const asset = result.assets[0];
-        const uri = asset.uri;
         const type = asset.type === "video" ? "video" : "image";
+        const uri = await stageStoryMediaOrAlert(asset.uri, type, type === "video" ? MAX_STORY_VIDEO_BYTES * 3 : undefined);
+        if (!uri) return;
         const durationMs = asset.duration ?? undefined;
         const fileSize = asset.fileSize ?? undefined;
         if (type === "video") {
@@ -1141,9 +1169,16 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
           <View className="mb-4 rounded-2xl border p-4" style={{ backgroundColor: `${colors.error}12`, borderColor: `${colors.error}55` }}>
             <Text className="text-sm font-bold text-foreground">No se pudo publicar este Estado</Text>
             <Text className="mt-1 text-xs text-muted">{failedUpload.error || "Inténtalo de nuevo."}</Text>
-            <Pressable onPress={() => void retry(failedUpload.id)} className="mt-3 self-start rounded-xl px-4 py-2" style={{ backgroundColor: colors.primary }}>
-              <Text className="text-sm font-bold" style={{ color: colors.onPrimary }}>Reintentar</Text>
-            </Pressable>
+            <View className="mt-3 flex-row items-center gap-3">
+              {failedUpload.retryable !== false ? (
+                <Pressable onPress={() => void retry(failedUpload.id)} accessibilityRole="button" accessibilityLabel="Reintentar publicar el Estado" className="rounded-xl px-4 py-2" style={{ backgroundColor: colors.primary }}>
+                  <Text className="text-sm font-bold" style={{ color: colors.onPrimary }}>Reintentar</Text>
+                </Pressable>
+              ) : null}
+              <Pressable onPress={() => void remove(failedUpload.id)} accessibilityRole="button" accessibilityLabel="Descartar el Estado que no se pudo publicar" className="rounded-xl border px-4 py-2" style={{ borderColor: colors.border }}>
+                <Text className="text-sm font-bold text-foreground">Descartar</Text>
+              </Pressable>
+            </View>
           </View>
         ) : null}
 
@@ -1373,7 +1408,7 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
           initialStartMs={0}
           initialEndMs={Math.min(videoEditor.durationMs, 90_000)}
           autoTrimBanner={videoEditor.autoTrimBanner}
-          onCancel={() => setVideoEditor(null)}
+          onCancel={() => { void removeStagedStoryMedia(videoEditor.uri); setVideoEditor(null); }}
           onPublish={(r) => void publishFromVideoEditor(r)}
         />
       ) : null}

@@ -1,5 +1,6 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { isRetryableStoryUploadError } from "./storage-errors";
 
 export type StoryUploadStatus = "queued" | "uploading" | "failed" | "completed";
 
@@ -25,7 +26,14 @@ export type StoryUploadJob = StoryUploadJobInput & {
   status: StoryUploadStatus;
   progress: number;
   error: string | null;
+  /** true = el fallo fue transitorio (red, 5xx): se reintenta solo al volver a la app. */
+  retryable?: boolean;
+  /** Veces que se intentó la subida (tope para no reintentar eternamente). */
+  attempts?: number;
 };
+
+/** Intentos automáticos máximos por publicación antes de pedir ayuda al usuario. */
+export const MAX_AUTO_UPLOAD_ATTEMPTS = 6;
 
 export type StoryUploadStorage = Pick<StorageAdapter, "getItem" | "setItem">;
 export type StoryUploadExecutor = (
@@ -148,11 +156,46 @@ export class StoryUploadQueue {
     void this.pump();
   }
 
+  /**
+   * Reencola, sin intervención del usuario, los envíos que fallaron por un motivo transitorio
+   * (sin red, 5xx, tiempo agotado). Devuelve cuántos reencoló. Los fallos que requieren elegir
+   * de nuevo el archivo (retryable === false) no se tocan.
+   */
+  async retryRetryable() {
+    await this.hydrate();
+    let requeued = 0;
+    for (const job of this.jobs.values()) {
+      if (job.status !== "failed" || job.retryable !== true) continue;
+      if ((job.attempts ?? 0) >= MAX_AUTO_UPLOAD_ATTEMPTS) continue;
+      job.status = "queued";
+      job.error = null;
+      job.progress = 0;
+      job.updatedAt = Date.now();
+      requeued += 1;
+    }
+    if (requeued) {
+      await this.persist();
+      this.emit();
+      void this.pump();
+    }
+    return requeued;
+  }
+
   async remove(id: string) {
     await this.hydrate();
+    const job = this.jobs.get(id);
     this.jobs.delete(id);
     await this.persist();
     this.emit();
+    if (job) {
+      // Descartar un envío también borra su copia temporal (best-effort).
+      try {
+        const { removeStagedStoryMedia } = await import("./story-media-staging");
+        await removeStagedStoryMedia(job.uri);
+      } catch {
+        /* la limpieza por antigüedad la recogerá */
+      }
+    }
   }
 
   async waitForIdle() {
@@ -180,6 +223,7 @@ export class StoryUploadQueue {
         const next = this.list().find((job) => job.status === "queued");
         if (!next) break;
         next.status = "uploading";
+        next.attempts = (next.attempts ?? 0) + 1;
         next.updatedAt = Date.now();
         await this.persist();
         this.emit();
@@ -194,10 +238,12 @@ export class StoryUploadQueue {
           next.status = "completed";
           next.progress = 1;
           next.error = null;
+          next.retryable = false;
           next.updatedAt = Date.now();
         } catch (error) {
           next.status = "failed";
           next.error = error instanceof Error ? error.message : "Error al subir";
+          next.retryable = isRetryableStoryUploadError(error);
           next.updatedAt = Date.now();
         }
         await this.persist();
@@ -219,7 +265,23 @@ const StoryUploadQueueContext = createContext<StoryUploadQueue | null>(null);
 export function StoryUploadQueueProvider({ children }: { children: ReactNode }) {
   const [queue] = useState(() => new StoryUploadQueue());
   useEffect(() => {
-    void queue.hydrate();
+    let cancelled = false;
+    let removeListener: (() => void) | undefined;
+    // Al abrir la app y cada vez que vuelve a primer plano se reintentan solos los envíos que
+    // fallaron por red. react-native se importa aquí (no arriba) para que la cola siga siendo
+    // importable desde los tests sin el runtime nativo.
+    void queue.hydrate().then(() => queue.retryRetryable());
+    void import("react-native").then(({ AppState }) => {
+      if (cancelled) return;
+      const subscription = AppState.addEventListener("change", (state) => {
+        if (state === "active") void queue.retryRetryable();
+      });
+      removeListener = () => subscription.remove();
+    });
+    return () => {
+      cancelled = true;
+      removeListener?.();
+    };
   }, [queue]);
   return <StoryUploadQueueContext.Provider value={queue}>{children}</StoryUploadQueueContext.Provider>;
 }
@@ -233,6 +295,7 @@ export function useStoryUploadQueue() {
     jobs: queue.list(),
     enqueue: (input: StoryUploadJobInput) => queue.enqueue(input),
     retry: (id: string) => queue.retry(id),
+    retryRetryable: () => queue.retryRetryable(),
     remove: (id: string) => queue.remove(id),
     list: () => queue.list(),
   };

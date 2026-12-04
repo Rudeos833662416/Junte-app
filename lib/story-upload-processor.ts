@@ -1,5 +1,8 @@
+import * as LegacyFileSystem from "expo-file-system/legacy";
 import { Platform } from "react-native";
 import { compressImageForUpload, uploadUriToStorage } from "@/lib/media-upload";
+import { retryTransient } from "@/lib/storage-errors";
+import { assertMediaReadable, normalizeStoryMediaError, removeStagedStoryMedia } from "@/lib/story-media-staging";
 import { supabase } from "@/lib/supabase";
 import type { StoryUploadJob } from "@/lib/story-upload-queue";
 
@@ -65,33 +68,52 @@ async function prepareStoryVideo(
   return compressedUri;
 }
 
+/** Borra los archivos temporales generados al comprimir (nunca el original del usuario). */
+async function cleanupIntermediate(finalUri: string, originalUri: string) {
+  if (finalUri === originalUri || !finalUri.startsWith("file://")) return;
+  await LegacyFileSystem.deleteAsync(finalUri, { idempotent: true }).catch(() => undefined);
+}
+
 export async function processStoryUpload(job: StoryUploadJob, onProgress: (progress: number) => void) {
   const session = await supabase.auth.getSession();
   if (session.error) throw session.error;
   if (session.data.session?.user.id !== job.userId) throw new Error("Tu sesión cambió. Reintenta este estado.");
 
+  // Falla pronto y con un mensaje claro si el archivo de origen desapareció.
+  try {
+    await assertMediaReadable(job.uri);
+  } catch (error) {
+    throw normalizeStoryMediaError(error);
+  }
+
   let finalUri = job.uri;
   let mimeType = job.type === "video" ? "video/mp4" : "image/jpeg";
   let ext = job.type === "video" ? "mp4" : "jpg";
 
-  if (job.type === "image") {
-    const prepared = await prepareStoryImage(job.uri);
-    finalUri = prepared.uri;
-    mimeType = prepared.mimeType;
-    ext = "jpg";
-  } else {
-    finalUri = await prepareStoryVideo(job.uri, onProgress, job.trimStart, job.trimEnd);
+  try {
+    if (job.type === "image") {
+      const prepared = await prepareStoryImage(job.uri);
+      finalUri = prepared.uri;
+      mimeType = prepared.mimeType;
+      ext = "jpg";
+    } else {
+      finalUri = await prepareStoryVideo(job.uri, onProgress, job.trimStart, job.trimEnd);
+    }
+  } catch (error) {
+    throw normalizeStoryMediaError(error);
   }
 
   onProgress(0.85);
+  // La ruta lleva el id único de la publicación: un reintento apunta al MISMO objeto y, si ya
+  // se subió, uploadUriToStorage lo trata como éxito (ver isStorageDuplicate).
   const path = `${job.userId}/${job.id}.${ext}`;
-  await uploadUriToStorage("stories", path, finalUri, mimeType);
+  await retryTransient(() => uploadUriToStorage("stories", path, finalUri, mimeType));
   const { data: publicData } = supabase.storage.from("stories").getPublicUrl(path);
   const mediaUrl = publicData.publicUrl;
   const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
   const { normalizeStoryPrivacyMode, storyVisibilityFromPrivacy } = await import("./story-privacy-settings");
   const mode = normalizeStoryPrivacyMode(job.privacy);
-  const { error } = await supabase.from("stories").upsert({
+  const row = {
     client_id: job.id,
     user_id: job.userId,
     media_url: mediaUrl,
@@ -106,6 +128,17 @@ export async function processStoryUpload(job: StoryUploadJob, onProgress: (progr
     is_muted: job.type === "video" ? Boolean(job.isMuted) : false,
     text_content: job.overlayText?.trim() || null,
     expires_at: expiresAt,
-  }, { onConflict: "user_id,client_id", ignoreDuplicates: true });
-  if (error) throw error;
+  };
+  // INSERT + 23505 = idempotente. El índice único (user_id, client_id) de 0077 es parcial
+  // (WHERE client_id IS NOT NULL) y un upsert con onConflict no lo infiere en Postgres; con
+  // insert, si el Estado ya existe por un reintento, la violación única significa "ya publicado".
+  await retryTransient(async () => {
+    const result = await supabase.from("stories").insert(row);
+    if (result.error && result.error.code !== "23505") {
+      throw Object.assign(new Error(result.error.message), { code: result.error.code });
+    }
+  });
+
+  await cleanupIntermediate(finalUri, job.uri);
+  await removeStagedStoryMedia(job.uri);
 }
