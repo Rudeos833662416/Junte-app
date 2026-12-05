@@ -30,6 +30,8 @@ import {
   sendDirectMessage,
   quickBrindarMessage,
   invokeNotificationAction,
+  claimNotificationResponseKey,
+  deterministicClientMessageId,
 } from "@/lib/push-notifications";
 import { PermissionsOnboarding } from "@/components/permissions-onboarding";
 import { OfflineBanner } from "@/components/offline-banner";
@@ -214,20 +216,18 @@ function AuthGate() {
   useEffect(() => {
     if (!user || Platform.OS === "web") return;
     let disposed = false;
-    let registrationStarted = false;
     let responseSubscription: { remove: () => void } | null = null;
-    const handledResponses = new Set<string>();
+    let tokenSubscription: { remove: () => void } | null = null;
 
-    const registerPush = () => {
-      if (disposed || registrationStarted) return;
-      registrationStarted = true;
-      void registerPushNotifications(user.id).catch((error) => {
+    const registerPush = (force = false) => {
+      if (disposed) return;
+      void registerPushNotifications(user.id, { force }).catch((error) => {
         if (!disposed) console.warn("Push notifications unavailable:", error);
       });
     };
-    const registrationTimer = setTimeout(registerPush, 1500);
+    const registrationTimer = setTimeout(() => registerPush(false), 1500);
     const appStateSubscription = AppState.addEventListener("change", (nextState) => {
-      if (nextState === "active") registerPush();
+      if (nextState === "active") registerPush(false);
     });
 
     void import("expo-notifications").then((Notifications) => {
@@ -246,12 +246,7 @@ function AuthGate() {
           actionToken?: string;
         };
         const responseKey = notificationResponseKey(response);
-        if (handledResponses.has(responseKey)) return;
-        handledResponses.add(responseKey);
-        if (handledResponses.size > 100) {
-          const oldest = handledResponses.values().next().value;
-          if (oldest) handledResponses.delete(oldest);
-        }
+        if (!claimNotificationResponseKey(responseKey)) return;
         const actionToken = data.actionToken;
         const reaction = reactionFromNotificationAction(response.actionIdentifier);
         if (data.activityId && reaction) void saveNotificationReaction(data.activityId, reaction, user.id);
@@ -294,10 +289,10 @@ function AuthGate() {
         if (response.actionIdentifier === "CHAT_REPLY" && response.userText?.trim() && data.senderId) {
           const body = response.userText.trim();
           void (async () => {
-            const clientMessageId =
-              typeof crypto !== "undefined" && "randomUUID" in crypto
-                ? crypto.randomUUID()
-                : undefined;
+            const clientMessageId = deterministicClientMessageId(
+              response.notification.request.identifier,
+              response.actionIdentifier,
+            );
             const edge = await invokeNotificationAction({
               actionToken,
               action: "reply",
@@ -329,6 +324,11 @@ function AuthGate() {
       void Notifications.getLastNotificationResponseAsync().then((response) => {
         if (!disposed && response) handleNotificationResponse(response);
       });
+      if (typeof Notifications.addPushTokenListener === "function") {
+        tokenSubscription = Notifications.addPushTokenListener(() => {
+          registerPush(true);
+        });
+      }
     }).catch(() => undefined);
 
     return () => {
@@ -336,6 +336,7 @@ function AuthGate() {
       clearTimeout(registrationTimer);
       appStateSubscription.remove();
       responseSubscription?.remove();
+      tokenSubscription?.remove();
     };
   }, [router, user]);
 

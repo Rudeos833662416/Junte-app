@@ -1,4 +1,5 @@
 import { mapUser, reuseUserIfUnchanged, type SocialUser } from "@/lib/auth-user";
+import { clearPushTokenForLogout } from "@/lib/push-notifications";
 import { supabase } from "@/lib/supabase";
 import type { Session } from "@supabase/supabase-js";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -38,6 +39,9 @@ export function useAuth(options?: UseAuthOptions) {
   }, [applySession]);
 
   const logout = useCallback(async () => {
+    try {
+      await clearPushTokenForLogout();
+    } catch { /* offline ok */ }
     const { error: signOutError } = await supabase.auth.signOut();
     if (signOutError) {
       setError(signOutError);

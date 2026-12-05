@@ -11,8 +11,34 @@ export const CHAT_PUSH_CHANNEL_ID = "direct-messages-v1";
 const EAS_PROJECT_ID_FALLBACK = "a595b360-16d9-40e4-9df4-7a3630257f39";
 const PUSH_DIAGNOSTIC_KEY = "junte-push-diagnostic-v1";
 const PUSH_INSTALLATION_KEY = "junte-push-installation-id-v1";
+const PUSH_LAST_REGISTER_KEY = "junte-push-last-register-v1";
+const PUSH_REGISTER_MIN_INTERVAL_MS = 12 * 60 * 60 * 1000;
 let activeChatId: string | null = null;
 let activeStoryUserId: string | null = null;
+const handledNotificationResponses = new Set<string>();
+
+export function claimNotificationResponseKey(key: string): boolean {
+  if (handledNotificationResponses.has(key)) return false;
+  handledNotificationResponses.add(key);
+  if (handledNotificationResponses.size > 200) {
+    const oldest = handledNotificationResponses.values().next().value;
+    if (oldest) handledNotificationResponses.delete(oldest);
+  }
+  return true;
+}
+
+export function deterministicClientMessageId(requestIdentifier: string, actionIdentifier: string) {
+  const seed = `${requestIdentifier}:${actionIdentifier}`;
+  let h = 2166136261;
+  for (let i = 0; i < seed.length; i += 1) {
+    h ^= seed.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  const hex = (n: number) => (n >>> 0).toString(16).padStart(8, "0");
+  const a = hex(h);
+  const b = hex(Math.imul(h, 33) ^ seed.length);
+  return `${a.slice(0, 8)}-${a.slice(0, 4)}-4${b.slice(1, 4)}-8${a.slice(4, 7)}-${b}${a}`.slice(0, 36);
+}
 
 export function setActiveChatId(chatId: string | null) {
   activeChatId = chatId;
@@ -20,6 +46,38 @@ export function setActiveChatId(chatId: string | null) {
 
 export function setActiveStoryUserId(userId: string | null) {
   activeStoryUserId = userId;
+}
+
+export async function dismissChatNotificationsForPeer(peerId: string | null | undefined) {
+  if (!peerId || !canUseNativeNotifications()) return;
+  try {
+    const presented = await Notifications.getPresentedNotificationsAsync();
+    const matching = presented.filter((item) => {
+      const data = (item.request.content.data ?? {}) as Record<string, unknown>;
+      const candidates = [data.senderId, data.peerId, data.chatId, data.actorId];
+      return candidates.some((value) => value != null && String(value) === peerId);
+    });
+    await Promise.all(
+      matching.map((item) =>
+        Notifications.dismissNotificationAsync(item.request.identifier).catch(() => undefined),
+      ),
+    );
+    const remaining = Math.max(0, presented.length - matching.length);
+    await Notifications.setBadgeCountAsync(remaining).catch(() => undefined);
+  } catch (error) {
+    console.warn("[push] dismissChatNotificationsForPeer:", error instanceof Error ? error.message : error);
+  }
+}
+
+export async function clearPushTokenForLogout() {
+  if (Platform.OS === "web") return;
+  try {
+    const installationId = await getPushInstallationId();
+    const { error } = await supabase.from("push_tokens").delete().eq("installation_id", installationId);
+    if (error) console.warn("[push] clearPushTokenForLogout:", error.message);
+  } catch (error) {
+    console.warn("[push] clearPushTokenForLogout failed:", error instanceof Error ? error.message : error);
+  }
 }
 
 export type PushDiagnostic = {
@@ -267,8 +325,23 @@ export async function registerForPushNotificationsAsync(userId?: string | null) 
   }
 }
 
-export async function registerPushNotifications(userId: string) {
-  return registerForPushNotificationsAsync(userId);
+export async function registerPushNotifications(userId: string, options?: { force?: boolean }) {
+  if (!options?.force && userId) {
+    try {
+      const raw = await AsyncStorage.getItem(`${PUSH_LAST_REGISTER_KEY}:${userId}`);
+      const last = raw ? Number(raw) : 0;
+      if (Number.isFinite(last) && Date.now() - last < PUSH_REGISTER_MIN_INTERVAL_MS) {
+        return null;
+      }
+    } catch { /* ignore */ }
+  }
+  const token = await registerForPushNotificationsAsync(userId);
+  if (token && userId) {
+    try {
+      await AsyncStorage.setItem(`${PUSH_LAST_REGISTER_KEY}:${userId}`, String(Date.now()));
+    } catch { /* ignore */ }
+  }
+  return token;
 }
 
 export async function registerNotificationCategories() {

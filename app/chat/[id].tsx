@@ -20,7 +20,7 @@ import { useAppRefresh } from "@/lib/app-refresh";
 import { useColors } from "@/hooks/use-colors";
 import { supabase } from "@/lib/supabase";
 import { Image } from "expo-image";
-import { setActiveChatId } from "@/lib/push-notifications";
+import { dismissChatNotificationsForPeer, setActiveChatId } from "@/lib/push-notifications";
 import { friendlyChatError } from "@/lib/chat-errors";
 import { MutationQueue } from "@/lib/mutation-queue";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -437,6 +437,7 @@ export default function ChatScreen() {
   useFocusEffect(
     useCallback(() => {
       setActiveChatId(otherId ?? null);
+      void dismissChatNotificationsForPeer(otherId);
       void loadMessages();
       return () => setActiveChatId(null);
     }, [loadMessages, otherId]),
