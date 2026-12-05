@@ -122,7 +122,6 @@ Deno.serve(async (request) => {
         await releaseActionToken(claimedTokenId, claimedLeaseId);
         return Response.json({ error: error.message }, { status: 400 });
       }
-      // reply de chat: libera lease para permitir más respuestas en el mismo hilo
       if (action === "reply") {
         await releaseActionToken(claimedTokenId, claimedLeaseId);
       } else {
@@ -132,15 +131,29 @@ Deno.serve(async (request) => {
     }
 
     if (action === "mark_read") {
-      const { error } = await supabase
-        .from("direct_messages")
-        .update({ read_at: new Date().toISOString() })
-        .eq("id", token.activity_id)
-        .eq("recipient_id", token.user_id);
-      if (error) {
+      const senderId = token.sender_id;
+      if (!senderId) {
         await releaseActionToken(claimedTokenId, claimedLeaseId);
-        return Response.json({ error: error.message }, { status: 400 });
+        return Response.json({ error: "missing_sender" }, { status: 400 });
       }
+      const readAt = new Date().toISOString();
+      const { error: dmError } = await supabase
+        .from("direct_messages")
+        .update({ read_at: readAt })
+        .eq("sender_id", senderId)
+        .eq("recipient_id", token.user_id)
+        .is("read_at", null);
+      if (dmError) {
+        await releaseActionToken(claimedTokenId, claimedLeaseId);
+        return Response.json({ error: dmError.message }, { status: 400 });
+      }
+      await supabase
+        .from("activities")
+        .update({ read_at: readAt })
+        .eq("actor_id", senderId)
+        .eq("recipient_id", token.user_id)
+        .eq("type", "direct_message")
+        .is("read_at", null);
       await completeActionToken(claimedTokenId, claimedLeaseId);
       return Response.json({ ok: true, action });
     }
