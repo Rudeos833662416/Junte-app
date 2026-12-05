@@ -246,7 +246,7 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
   const [isStoryMediaLoading, setIsStoryMediaLoading] = useState(false);
   const [previewMuted, setPreviewMuted] = useState(false);
   const [videoMuted, setVideoMuted] = useState(false);
-  const [viewers, setViewers] = useState<{ viewer_id: string; name: string; avatar_url: string | null; viewed_at: string }[]>([]);
+  const [viewers, setViewers] = useState<{ viewer_id: string; name: string; avatar_url: string | null; viewed_at: string; emoji?: string | null }[]>([]);
   const [viewerCountByStory, setViewerCountByStory] = useState<Record<number, number>>({});
   const [showViewers, setShowViewers] = useState(false);
   const [flyingEmojis, setFlyingEmojis] = useState<{ id: number; emoji: string; translateY: Animated.Value; opacity: Animated.Value }[]>([]);
@@ -590,29 +590,59 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
     }
   };
 
+  const openCameraForStory = async () => {
+    try {
+      const perm = await ImagePicker.requestCameraPermissionsAsync();
+      if (!perm.granted) {
+        Alert.alert("Permiso requerido", "Necesitamos acceso a la cámara.", [
+          { text: "Galería", onPress: () => void pickMedia() },
+          { text: "Cancelar", style: "cancel" },
+        ]);
+        return;
+      }
+      const res = await ImagePicker.launchCameraAsync({
+        mediaTypes: ["images", "videos"],
+        quality: 0.78,
+        videoMaxDuration: MAX_STORY_DURATION_SECONDS,
+      });
+      if (res.canceled || !res.assets[0]) return;
+      const a = res.assets[0];
+      const stagedUri = await stageStoryMediaOrAlert(
+        a.uri,
+        a.type === "video" ? "video" : "image",
+        a.type === "video" ? MAX_STORY_VIDEO_BYTES * 3 : undefined,
+      );
+      if (!stagedUri) return;
+      if (a.type === "video") {
+        const d = a.duration ?? 90_000;
+        setVideoEditor({
+          uri: stagedUri,
+          durationMs: d,
+          fileSizeBytes: a.fileSize ?? 0,
+          autoTrimBanner: d > MAX_STORY_DURATION_SECONDS * 1000,
+        });
+        return;
+      }
+      setSelectedMedia({
+        uri: stagedUri,
+        mimeType: a.mimeType ?? "image/jpeg",
+        type: "image",
+        name: a.fileName ?? `story_${Date.now()}.jpg`,
+      });
+    } catch {
+      Alert.alert("Error", "No se pudo abrir la cámara.");
+    }
+  };
+
   const openStoryPicker = () => {
+    void openCameraForStory();
+  };
+
+  const openStoryComposeMenu = () => {
     Alert.alert("Añadir estado", undefined, [
+      { text: "Cámara", onPress: () => void openCameraForStory() },
       { text: "Galería (Foto o Vídeo)", onPress: () => void pickMedia() },
-      {
-        text: "Cámara",
-        onPress: async () => {
-          try {
-            const perm = await ImagePicker.requestCameraPermissionsAsync();
-            if (!perm.granted) { Alert.alert("Permiso requerido", "Necesitamos acceso a la cámara."); return; }
-            const res = await ImagePicker.launchCameraAsync({ mediaTypes: ["images", "videos"], quality: 0.78, videoMaxDuration: MAX_STORY_DURATION_SECONDS });
-            if (res.canceled || !res.assets[0]) return;
-            const a = res.assets[0];
-            const stagedUri = await stageStoryMediaOrAlert(a.uri, a.type === "video" ? "video" : "image", a.type === "video" ? MAX_STORY_VIDEO_BYTES * 3 : undefined);
-            if (!stagedUri) return;
-            if (a.type === "video") {
-              const d = a.duration ?? 90_000;
-              setVideoEditor({ uri: stagedUri, durationMs: d, fileSizeBytes: a.fileSize ?? 0, autoTrimBanner: d > MAX_STORY_DURATION_SECONDS * 1000 });
-              return;
-            }
-            setSelectedMedia({ uri: stagedUri, mimeType: a.mimeType ?? "image/jpeg", type: "image", name: a.fileName ?? `story_${Date.now()}.jpg` });
-          } catch { Alert.alert("Error", "No se pudo abrir la cámara."); }
-        },
-      },
+      { text: "Texto", onPress: () => setShowTextCreator(true) },
       { text: "Cancelar", style: "cancel" },
     ]);
   };
@@ -918,11 +948,17 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
     }
     const rows = (data ?? []) as { viewer_id: string; viewed_at: string }[];
     const ids = rows.map((row) => row.viewer_id);
-    const { data: profiles } = ids.length
-      ? await supabase.rpc("get_visible_profiles", { p_ids: ids })
-      : { data: [] };
+    const [{ data: profiles }, { data: reactions }] = await Promise.all([
+      ids.length ? supabase.rpc("get_visible_profiles", { p_ids: ids }) : Promise.resolve({ data: [] as { id: string; name: string | null; avatar_url: string | null }[] }),
+      ids.length
+        ? supabase.from("story_reactions").select("user_id, emoji").eq("story_id", storyId).in("user_id", ids)
+        : Promise.resolve({ data: [] as { user_id: string; emoji: string }[] }),
+    ]);
     const profileMap = new Map(
       ((profiles ?? []) as { id: string; name: string | null; avatar_url: string | null }[]).map((profile) => [profile.id, profile]),
+    );
+    const reactionMap = new Map(
+      ((reactions ?? []) as { user_id: string; emoji: string }[]).map((row) => [row.user_id, row.emoji]),
     );
     setViewerCountByStory((current) => ({ ...current, [storyId]: rows.length }));
     setViewers(rows.map((row) => ({
@@ -930,6 +966,7 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
       viewed_at: row.viewed_at,
       name: profileMap.get(row.viewer_id)?.name?.trim() || "Usuario",
       avatar_url: profileMap.get(row.viewer_id)?.avatar_url ?? null,
+      emoji: reactionMap.get(row.viewer_id) ?? null,
     })));
     setIsPaused(true);
     setShowViewers(true);
@@ -968,14 +1005,19 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
       closeStoryViewer();
       return;
     }
-    if (activeGroupIndex < groupedStories.length - 1) {
-      setActiveGroupIndex((index) => (index !== null ? index + 1 : null));
-      setActiveStoryIndex(0);
-      setProgressTimer(0);
-      return;
+    for (let i = activeGroupIndex + 1; i < groupedStories.length; i += 1) {
+      const group = groupedStories[i];
+      if (group.isSelf) continue;
+      const firstUnseen = group.stories.findIndex((story) => !viewedStoryIds.has(story.id));
+      if (firstUnseen >= 0) {
+        setActiveGroupIndex(i);
+        setActiveStoryIndex(firstUnseen);
+        setProgressTimer(0);
+        return;
+      }
     }
     closeStoryViewer();
-  }, [activeGroup?.isSelf, activeGroup?.stories.length, activeGroupIndex, activeStoryIndex, closeStoryViewer, groupedStories.length]);
+  }, [activeGroup?.isSelf, activeGroup?.stories.length, activeGroupIndex, activeStoryIndex, closeStoryViewer, groupedStories, viewedStoryIds]);
 
   // Viewer timer logic: Animated evita renders de React a 10 Hz.
   useEffect(() => {
@@ -1085,16 +1127,55 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
     return () => { void supabase.removeChannel(channel); };
   }, [activeGroup?.isSelf, activeStory?.id, loadViewerCount, user]);
 
-  const renderFriendGroup = (group: GroupedStoryUser, muted = false) => {
+  const openGroupViewer = (group: GroupedStoryUser, preferUnseen = true) => {
     const realIndex = groupedStories.findIndex((candidate) => candidate.userId === group.userId);
-    return <Pressable key={group.userId} onPress={() => { setActiveGroupIndex(realIndex); setActiveStoryIndex(0); setProgressTimer(0); }} className="flex-row items-center justify-between rounded-2xl border p-3.5 shadow-sm" style={{ backgroundColor: colors.surface, borderColor: `${colors.border}AA`, opacity: muted ? 0.62 : 1 }}>
+    if (realIndex < 0) return;
+    const startIndex = preferUnseen ? group.stories.findIndex((story) => !viewedStoryIds.has(story.id)) : 0;
+    setActiveGroupIndex(realIndex);
+    setActiveStoryIndex(startIndex >= 0 ? startIndex : 0);
+    setProgressTimer(0);
+  };
+
+  const renderRingChip = (group: GroupedStoryUser, label: string, onPress: () => void, onLongPress?: () => void) => (
+    <Pressable
+      key={`ring-${group.userId}`}
+      onPress={onPress}
+      onLongPress={onLongPress}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      style={{ width: 76, alignItems: "center", gap: 6 }}
+    >
+      <View style={{ position: "relative" }}>
+        <SegmentedStoryRing stories={group.stories} avatarUrl={group.avatarUrl} colors={colors} viewedStoryIds={viewedStoryIds} />
+        {group.isSelf ? (
+          <View style={{ position: "absolute", right: -2, bottom: -2, width: 22, height: 22, borderRadius: 11, backgroundColor: colors.primary, alignItems: "center", justifyContent: "center", borderWidth: 2, borderColor: colors.background }}>
+            <IconSymbol name="plus" size={12} color="#FFFFFF" />
+          </View>
+        ) : null}
+      </View>
+      <Text numberOfLines={1} style={{ maxWidth: 76, textAlign: "center", fontSize: 11, fontWeight: "700", color: colors.foreground }}>
+        {label}
+      </Text>
+    </Pressable>
+  );
+
+  const renderFriendGroup = (group: GroupedStoryUser, muted = false) => (
+    <Pressable
+      key={group.userId}
+      onPress={() => openGroupViewer(group, true)}
+      className="flex-row items-center justify-between rounded-2xl border p-3.5 shadow-sm"
+      style={{ backgroundColor: colors.surface, borderColor: `${colors.border}AA`, opacity: muted ? 0.62 : 1 }}
+    >
       <View className="flex-row items-center gap-3">
         <SegmentedStoryRing stories={group.stories} avatarUrl={group.avatarUrl} colors={colors} viewedStoryIds={viewedStoryIds} />
-        <View><Text className="text-base font-bold text-foreground">{group.userName}</Text><Text className="text-xs text-muted">{group.stories.length} estado{group.stories.length === 1 ? "" : "s"}</Text></View>
+        <View>
+          <Text className="text-base font-bold text-foreground">{group.userName}</Text>
+          <Text className="text-xs text-muted">{group.stories.length} estado{group.stories.length === 1 ? "" : "s"}</Text>
+        </View>
       </View>
       <IconSymbol name="chevron.right" size={18} color={colors.muted} />
-    </Pressable>;
-  };
+    </Pressable>
+  );
 
   return (
     <ScreenContainer className={embedded ? "flex-1" : "px-5 pt-3"}>
@@ -1110,54 +1191,127 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
           </Pressable>
         </View>
 
-        {/* Mi estado */}
+        {/* Anillos estilo WhatsApp: Mi estado + recientes */}
         {(() => {
           const selfGroup = groupedStories.find((group) => group.isSelf);
-          const mergedSelfStories = [...optimisticStories, ...(selfGroup?.stories ?? []).filter((story) => !optimisticStories.some((optimistic) => optimistic.id === story.id))];
-          return <View className="mb-6 rounded-2xl border p-4 shadow-sm" style={{ backgroundColor: colors.surface, borderColor: `${colors.border}AA` }}>
-          <Text className="mb-3 text-xs font-bold uppercase tracking-wider text-muted">Tu Estado</Text>
-          {mergedSelfStories.length ? (
-            <Pressable
-              onPress={() => {
-                const idx = groupedStories.findIndex((g) => g.isSelf);
-                if (idx >= 0) {
-                  setActiveGroupIndex(idx);
-                  setActiveStoryIndex(0);
-                  setProgressTimer(0);
-                }
-              }}
-              className="flex-row items-center justify-between"
-            >
-              <View className="flex-row items-center gap-3">
-                <SegmentedStoryRing stories={mergedSelfStories} avatarUrl={selfGroup?.avatarUrl ?? selfAvatarUrl ?? null} colors={colors} viewedStoryIds={viewedStoryIds} />
-                <View>
-                  <Text className="text-base font-bold text-foreground">Mi estado</Text>
-                  <Text className="text-xs text-muted">{isUploading ? uploadMessage || "Enviando actualización…" : "Pulsa para ver tus estados activos"}</Text>
+          const mergedSelfStories = [
+            ...optimisticStories,
+            ...(selfGroup?.stories ?? []).filter((story) => !optimisticStories.some((optimistic) => optimistic.id === story.id)),
+          ];
+          const selfForRing: GroupedStoryUser = {
+            userId: user?.id ?? "self",
+            userName: "Mi estado",
+            avatarUrl: selfGroup?.avatarUrl ?? selfAvatarUrl ?? null,
+            isSelf: true,
+            stories: mergedSelfStories.length
+              ? mergedSelfStories
+              : [{
+                  id: -1,
+                  user_id: user?.id ?? "self",
+                  media_url: null,
+                  media_type: "text",
+                  audio_url: null,
+                  audio_name: null,
+                  caption: null,
+                  visibility: "friends",
+                  created_at: new Date().toISOString(),
+                  expires_at: new Date().toISOString(),
+                }],
+            latestCreatedAt: mergedSelfStories[0]?.created_at ?? new Date().toISOString(),
+          };
+          const ringGroups = [...recentFriendGroups, ...viewedFriendGroups];
+          return (
+            <View className="mb-5">
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 14, paddingVertical: 4, paddingRight: 8 }}>
+                {renderRingChip(
+                  selfForRing,
+                  "Mi estado",
+                  () => {
+                    if (mergedSelfStories.length) {
+                      const idx = groupedStories.findIndex((g) => g.isSelf);
+                      if (idx >= 0) {
+                        setActiveGroupIndex(idx);
+                        setActiveStoryIndex(0);
+                        setProgressTimer(0);
+                      }
+                    } else {
+                      openStoryPicker();
+                    }
+                  },
+                  openStoryComposeMenu,
+                )}
+                {ringGroups.map((group) =>
+                  renderRingChip(
+                    group,
+                    group.userName.split(" ")[0] || group.userName,
+                    () => openGroupViewer(group, true),
+                  ),
+                )}
+              </ScrollView>
+              <View className="mt-3 flex-row items-center justify-between">
+                <Text className="text-xs text-muted">Toca el anillo para ver · mantén Mi estado para más opciones</Text>
+                <Pressable
+                  onPress={openStoryComposeMenu}
+                  accessibilityRole="button"
+                  accessibilityLabel="Más formas de añadir un estado"
+                  style={{ minWidth: 40, minHeight: 40, alignItems: "center", justifyContent: "center" }}
+                >
+                  <IconSymbol name="ellipsis" size={18} color={colors.muted} />
+                </Pressable>
+              </View>
+              {mergedSelfStories.length ? (
+                <View className="mt-3 rounded-2xl border p-3.5" style={{ backgroundColor: colors.surface, borderColor: `${colors.border}AA` }}>
+                  <View className="flex-row items-center justify-between">
+                    <Pressable
+                      onPress={() => {
+                        const idx = groupedStories.findIndex((g) => g.isSelf);
+                        if (idx >= 0) {
+                          setActiveGroupIndex(idx);
+                          setActiveStoryIndex(0);
+                          setProgressTimer(0);
+                        }
+                      }}
+                      className="flex-1 flex-row items-center gap-3"
+                    >
+                      <SegmentedStoryRing stories={mergedSelfStories} avatarUrl={selfForRing.avatarUrl} colors={colors} viewedStoryIds={viewedStoryIds} />
+                      <View>
+                        <Text className="text-base font-bold text-foreground">Mi estado</Text>
+                        <Text className="text-xs text-muted">{isUploading ? (uploadMessage ?? "Publicando…") : `${mergedSelfStories.length} estado${mergedSelfStories.length === 1 ? "" : "s"}`}</Text>
+                      </View>
+                    </Pressable>
+                    <Pressable
+                      onPress={openStoryPicker}
+                      onLongPress={openStoryComposeMenu}
+                      accessibilityRole="button"
+                      accessibilityLabel="Añadir un estado con la cámara"
+                      className="h-10 w-10 items-center justify-center rounded-full"
+                      style={{ backgroundColor: colors.primary }}
+                    >
+                      <IconSymbol name="plus" size={20} color="#FFFFFF" />
+                    </Pressable>
+                  </View>
                 </View>
-              </View>
-              <View className="flex-row items-center gap-2">
-                <Pressable onPress={() => setShowTextCreator(true)} accessibilityRole="button" accessibilityLabel="Crear estado de texto" className="h-10 w-10 items-center justify-center rounded-full" style={{ backgroundColor: colors.background }}><IconSymbol name="pencil" size={19} color={colors.primary} /></Pressable>
-                <Pressable onPress={openStoryPicker} accessibilityRole="button" accessibilityLabel="Añadir un estado" className="h-10 w-10 items-center justify-center rounded-full" style={{ backgroundColor: colors.primary }}><IconSymbol name="plus" size={20} color="#FFFFFF" /></Pressable>
-              </View>
-            </Pressable>
-          ) : (
-            <Pressable onPress={openStoryPicker} className="flex-row items-center justify-between">
-              <View className="flex-row items-center gap-3">
-                <View className="h-14 w-14 items-center justify-center rounded-full border-2 border-dashed" style={{ borderColor: colors.primary, backgroundColor: `${colors.primary}12` }}>
-                  <IconSymbol name="camera.fill" size={24} color={colors.primary} />
-                </View>
-                <View>
-                  <Text className="text-base font-bold text-foreground">Añade una actualización</Text>
-                  <Text className="text-xs text-muted">Comparte una foto o vídeo por 24 horas</Text>
-                </View>
-              </View>
-              <View className="flex-row items-center gap-2">
-                <Pressable onPress={() => setShowTextCreator(true)} accessibilityRole="button" accessibilityLabel="Crear estado de texto" className="h-10 w-10 items-center justify-center rounded-full" style={{ backgroundColor: colors.background }}><IconSymbol name="pencil" size={19} color={colors.primary} /></Pressable>
-                <Pressable onPress={openStoryPicker} accessibilityRole="button" accessibilityLabel="Añadir un estado" className="h-10 w-10 items-center justify-center rounded-full" style={{ backgroundColor: colors.primary }}><IconSymbol name="plus" size={20} color="#FFFFFF" /></Pressable>
-              </View>
-            </Pressable>
-          )}
-        </View>;
+              ) : (
+                <Pressable
+                  onPress={openStoryPicker}
+                  onLongPress={openStoryComposeMenu}
+                  className="mt-3 flex-row items-center justify-between rounded-2xl border p-3.5"
+                  style={{ backgroundColor: colors.surface, borderColor: `${colors.border}AA` }}
+                >
+                  <View className="flex-row items-center gap-3">
+                    <View className="h-14 w-14 items-center justify-center rounded-full border-2 border-dashed" style={{ borderColor: colors.primary }}>
+                      <IconSymbol name="camera.fill" size={22} color={colors.primary} />
+                    </View>
+                    <View>
+                      <Text className="text-base font-bold text-foreground">Añadir estado</Text>
+                      <Text className="text-xs text-muted">La cámara se abre al tocar</Text>
+                    </View>
+                  </View>
+                  <IconSymbol name="plus" size={18} color={colors.primary} />
+                </Pressable>
+              )}
+            </View>
+          );
         })()}
 
         {activeUpload ? (
@@ -1330,8 +1484,7 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
                   if ((dx < -60 && Math.abs(dx) > Math.abs(dy)) || isShortTap) {
                     if (isShortTap && handleStoryTap()) return;
                     if (activeStoryIndex < activeGroup.stories.length - 1) { setActiveStoryIndex((index) => index + 1); setProgressTimer(0); }
-                    else if (activeGroupIndex !== null && activeGroupIndex < groupedStories.length - 1) { setActiveGroupIndex((index) => (index !== null ? index + 1 : null)); setActiveStoryIndex(0); setProgressTimer(0); }
-                    else closeStoryViewer();
+                    else advanceActiveStory();
                   }
                 }}
                 style={{ flex: 1 }}
@@ -1392,7 +1545,7 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
                     <Text className="text-sm font-bold text-foreground">{viewer.name}</Text>
                     <Text className="text-xs text-muted">{formatStoryAge(viewer.viewed_at)}</Text>
                   </View>
-                  <IconSymbol name="checkmark.circle.fill" size={18} color={colors.success} />
+                  {viewer.emoji ? <Text style={{ fontSize: 20 }}>{viewer.emoji}</Text> : <IconSymbol name="checkmark.circle.fill" size={18} color={colors.success} />}
                 </View>
               ))}
             </ScrollView>
