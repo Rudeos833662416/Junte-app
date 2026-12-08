@@ -164,19 +164,30 @@ function TrimRangeControl({ duration, range, colors, onChange }: { duration: num
   </View>;
 }
 
-function SegmentedStoryRing({ stories, avatarUrl, colors, viewedStoryIds }: { stories: StoryItem[]; avatarUrl: string | null; colors: ReturnType<typeof useColors>; viewedStoryIds: Set<number> }) {
-  const size = 60;
-  const strokeWidth = 3;
+function SegmentedStoryRing({ stories, avatarUrl, colors, viewedStoryIds, empty = false, failed = false, uploading = false }: { stories: StoryItem[]; avatarUrl: string | null; colors: ReturnType<typeof useColors>; viewedStoryIds: Set<number>; empty?: boolean; failed?: boolean; uploading?: boolean }) {
+  const size = 68;
+  const strokeWidth = 2.75;
   const radius = (size - strokeWidth) / 2;
   const circumference = 2 * Math.PI * radius;
-  const gap = stories.length > 1 ? 6 : 0;
-  const segment = stories.length ? 360 / stories.length - gap : 360;
-  return <View style={{ width: size, height: size, alignItems: "center", justifyContent: "center" }}>
-    <Svg width={size} height={size} style={{ position: "absolute" }}>
-      {stories.map((story, index) => <Circle key={story.id} cx={size / 2} cy={size / 2} r={radius} fill="transparent" stroke={viewedStoryIds.has(story.id) ? "#9CA3AF" : colors.primary} strokeWidth={strokeWidth} strokeDasharray={`${(segment / 360) * circumference} ${circumference}`} strokeLinecap="round" transform={`rotate(${index * (360 / stories.length) - 90 + gap / 2} ${size / 2} ${size / 2})`} />)}
-    </Svg>
-    {avatarUrl ? <ExpoImage source={avatarSource(avatarUrl)} style={{ width: 50, height: 50, borderRadius: 25 }} contentFit="cover" cachePolicy={AVATAR_CACHE_POLICY} /> : <View style={{ width: 50, height: 50, borderRadius: 25, alignItems: "center", justifyContent: "center", backgroundColor: colors.primary }}><Text style={{ color: "#FFFFFF", fontSize: 18, fontWeight: "800" }}>?</Text></View>}
-  </View>;
+  const realStories = stories.filter((story) => story.id > 0);
+  const count = Math.max(realStories.length, 1);
+  const gap = count > 1 ? 8 : 0;
+  const segment = 360 / count - gap;
+  const ringColor = failed ? colors.error : colors.primary;
+  return (
+    <View style={{ width: size, height: size, alignItems: "center", justifyContent: "center" }}>
+      <Svg width={size} height={size} style={{ position: "absolute" }}>
+        {empty || realStories.length === 0 ? (
+          <Circle cx={size / 2} cy={size / 2} r={radius} fill="transparent" stroke={failed ? colors.error : "#9CA3AF"} strokeWidth={strokeWidth} strokeDasharray={empty ? "6 5" : `${circumference * 0.92} ${circumference}`} strokeLinecap="round" transform={`rotate(-90 ${size / 2} ${size / 2})`} />
+        ) : (
+          realStories.map((story, index) => (
+            <Circle key={story.id} cx={size / 2} cy={size / 2} r={radius} fill="transparent" stroke={viewedStoryIds.has(story.id) ? "#9CA3AF" : ringColor} strokeWidth={strokeWidth} strokeDasharray={`${(segment / 360) * circumference} ${circumference}`} strokeLinecap="round" transform={`rotate(${index * (360 / count) - 90 + gap / 2} ${size / 2} ${size / 2})`} />
+          ))
+        )}
+      </Svg>
+      {avatarUrl ? <ExpoImage source={avatarSource(avatarUrl)} style={{ width: 56, height: 56, borderRadius: 28 }} contentFit="cover" cachePolicy={AVATAR_CACHE_POLICY} /> : <View style={{ width: 56, height: 56, borderRadius: 28, alignItems: "center", justifyContent: "center", backgroundColor: colors.primary }}><Text style={{ color: "#FFFFFF", fontSize: 20, fontWeight: "800" }}>?</Text></View>}
+    </View>
+  );
 }
 
 export default function StoriesScreen({ embedded = false, requestedUserId: embeddedUserId, requestedStoryId: embeddedStoryId, onViewerClose, onUnseenCountChange }: { embedded?: boolean; requestedUserId?: string | null; requestedStoryId?: string | null; onViewerClose?: () => void; onUnseenCountChange?: (count: number) => void }) {
@@ -639,9 +650,9 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
   };
 
   const openStoryComposeMenu = () => {
-    Alert.alert("Añadir estado", undefined, [
+    Alert.alert("Añadir estado", "Elige cómo crear tu estado", [
       { text: "Cámara", onPress: () => void openCameraForStory() },
-      { text: "Galería (Foto o Vídeo)", onPress: () => void pickMedia() },
+      { text: "Galería", onPress: () => void pickMedia() },
       { text: "Texto", onPress: () => setShowTextCreator(true) },
       { text: "Cancelar", style: "cancel" },
     ]);
@@ -1313,22 +1324,7 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
             </View>
           );
         })()}
-
-        {activeUpload ? (
-          <View className="mb-4 rounded-2xl border p-4" style={{ backgroundColor: `${colors.primary}12`, borderColor: `${colors.primary}55` }}>
-            <Text className="text-sm font-bold text-foreground">{uploadMessage}</Text>
-            <Text className="mt-1 text-xs text-muted">Puedes cambiar de pestaña; la publicación continuará.</Text>
-          </View>
-        ) : failedUpload ? (
-          <View className="mb-4 rounded-2xl border p-4" style={{ backgroundColor: `${colors.error}12`, borderColor: `${colors.error}55` }}>
-            <Text className="text-sm font-bold text-foreground">No se pudo publicar este Estado</Text>
-            <Text className="mt-1 text-xs text-muted">{failedUpload.error || "Inténtalo de nuevo."}</Text>
-            <View className="mt-3 flex-row items-center gap-3">
-              {failedUpload.retryable !== false ? (
-                <Pressable onPress={() => void retry(failedUpload.id)} accessibilityRole="button" accessibilityLabel="Reintentar publicar el Estado" className="rounded-xl px-4 py-2" style={{ backgroundColor: colors.primary }}>
-                  <Text className="text-sm font-bold" style={{ color: colors.onPrimary }}>Reintentar</Text>
-                </Pressable>
-              ) : null}
+        {/* Fallos/subida en el anillo de Mi estado */}
               <Pressable onPress={() => void remove(failedUpload.id)} accessibilityRole="button" accessibilityLabel="Descartar el Estado que no se pudo publicar" className="rounded-xl border px-4 py-2" style={{ borderColor: colors.border }}>
                 <Text className="text-sm font-bold text-foreground">Descartar</Text>
               </Pressable>
@@ -1336,7 +1332,7 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
           </View>
         ) : null}
 
-        {/* Actualizaciones recientes */}
+        {/* Recientes */}
         {isLoading ? (
           <View accessibilityLabel="Cargando estados" className="gap-3"><View className="h-20 rounded-2xl" style={{ backgroundColor: `${colors.border}55` }} /><View className="h-20 rounded-2xl" style={{ backgroundColor: `${colors.border}55` }} /></View>
         ) : loadError ? (
@@ -1348,7 +1344,7 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
         ) : (
           <View className="gap-5">
             <View className="gap-3">
-              <Text className="text-xs font-bold uppercase tracking-wider text-muted">Actualizaciones recientes</Text>
+              <Text className="text-xs font-bold uppercase tracking-wider text-muted">Recientes</Text>
               {recentFriendGroups.length ? recentFriendGroups.map((group) => renderFriendGroup(group)) : <Text className="text-sm text-muted">Ya viste todas las actualizaciones nuevas.</Text>}
             </View>
             {viewedFriendGroups.length ? <View className="gap-3"><Text className="text-xs font-bold uppercase tracking-wider text-muted">Vistos</Text>{viewedFriendGroups.map((group) => renderFriendGroup(group, true))}</View> : null}
