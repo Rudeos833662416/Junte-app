@@ -1303,15 +1303,7 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
           );
         })()}
 
-        {/* Fallos/subida en el anillo de Mi estado */}
-
-{/* Fallos/subida en el anillo de Mi estado */}
-              <Pressable onPress={() => void remove(failedUpload.id)} accessibilityRole="button" accessibilityLabel="Descartar el Estado que no se pudo publicar" className="rounded-xl border px-4 py-2" style={{ borderColor: colors.border }}>
-                <Text className="text-sm font-bold text-foreground">Descartar</Text>
-              </Pressable>
-            </View>
-          </View>
-        ) : null}
+        {/* Fallos/subida se reflejan en el anillo de Mi estado */}
 
         {/* Recientes */}
         {isLoading ? (
