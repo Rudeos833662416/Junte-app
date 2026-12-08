@@ -1147,24 +1147,38 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
     setProgressTimer(0);
   };
 
-  const renderRingChip = (group: GroupedStoryUser, label: string, onPress: () => void, onLongPress?: () => void) => (
+  const renderRingChip = (
+    group: GroupedStoryUser,
+    label: string,
+    onPress: () => void,
+    onLongPress?: () => void,
+    options?: { empty?: boolean; failed?: boolean; uploading?: boolean; muted?: boolean },
+  ) => (
     <Pressable
-      key={`ring-${group.userId}`}
+      key={`ring-${group.userId}-${label}`}
       onPress={onPress}
       onLongPress={onLongPress}
       accessibilityRole="button"
       accessibilityLabel={label}
-      style={{ width: 76, alignItems: "center", gap: 6 }}
+      style={{ width: 78, alignItems: "center", gap: 6, opacity: options?.muted ? 0.55 : 1 }}
     >
       <View style={{ position: "relative" }}>
-        <SegmentedStoryRing stories={group.stories} avatarUrl={group.avatarUrl} colors={colors} viewedStoryIds={viewedStoryIds} />
+        <SegmentedStoryRing
+          stories={group.stories}
+          avatarUrl={group.avatarUrl}
+          colors={colors}
+          viewedStoryIds={viewedStoryIds}
+          empty={options?.empty}
+          failed={options?.failed}
+          uploading={options?.uploading}
+        />
         {group.isSelf ? (
-          <View style={{ position: "absolute", right: -2, bottom: -2, width: 22, height: 22, borderRadius: 11, backgroundColor: colors.primary, alignItems: "center", justifyContent: "center", borderWidth: 2, borderColor: colors.background }}>
-            <IconSymbol name="plus" size={12} color="#FFFFFF" />
+          <View style={{ position: "absolute", right: -1, bottom: -1, width: 22, height: 22, borderRadius: 11, backgroundColor: options?.failed ? colors.error : colors.primary, alignItems: "center", justifyContent: "center", borderWidth: 2, borderColor: colors.background }}>
+            <IconSymbol name={options?.failed ? "xmark" : "plus"} size={11} color="#FFFFFF" />
           </View>
         ) : null}
       </View>
-      <Text numberOfLines={1} style={{ maxWidth: 76, textAlign: "center", fontSize: 11, fontWeight: "700", color: colors.foreground }}>
+      <Text numberOfLines={1} style={{ maxWidth: 78, textAlign: "center", fontSize: 11, fontWeight: "700", color: options?.muted ? colors.muted : colors.foreground }}>
         {label}
       </Text>
     </Pressable>
@@ -1202,7 +1216,7 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
           </Pressable>
         </View>
 
-        {/* Anillos estilo WhatsApp: Mi estado + recientes */}
+        {/* Anillos estilo WhatsApp: Mi estado + recientes + vistos */}
         {(() => {
           const selfGroup = groupedStories.find((group) => group.isSelf);
           const mergedSelfStories = [
@@ -1230,101 +1244,68 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
                 }],
             latestCreatedAt: mergedSelfStories[0]?.created_at ?? new Date().toISOString(),
           };
-          const ringGroups = [...recentFriendGroups, ...viewedFriendGroups];
           return (
             <View className="mb-5">
               <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 14, paddingVertical: 4, paddingRight: 8 }}>
                 {renderRingChip(
                   selfForRing,
-                  "Mi estado",
+                  failedUpload ? "Error" : activeUpload ? "Subiendo…" : "Mi estado",
                   () => {
-                    if (mergedSelfStories.length) {
+                    if (failedUpload) {
+                      const buttons: { text: string; style?: "cancel" | "destructive"; onPress?: () => void }[] = [
+                        { text: "Descartar", style: "destructive", onPress: () => void remove(failedUpload.id) },
+                        { text: "Cancelar", style: "cancel" },
+                      ];
+                      if (failedUpload.retryable !== false) {
+                        buttons.unshift({ text: "Reintentar", onPress: () => void retry(failedUpload.id) });
+                      }
+                      Alert.alert("No se pudo publicar", failedUpload.error || "Inténtalo de nuevo.", buttons);
+                      return;
+                    }
+                    if (mergedSelfStories.some((story) => story.id > 0)) {
                       const idx = groupedStories.findIndex((g) => g.isSelf);
                       if (idx >= 0) {
                         setActiveGroupIndex(idx);
                         setActiveStoryIndex(0);
                         setProgressTimer(0);
+                      } else {
+                        openStoryComposeMenu();
                       }
                     } else {
-                      openStoryPicker();
+                      openStoryComposeMenu();
                     }
                   },
                   openStoryComposeMenu,
+                  {
+                    empty: !mergedSelfStories.some((story) => story.id > 0),
+                    failed: Boolean(failedUpload),
+                    uploading: Boolean(activeUpload),
+                  },
                 )}
-                {ringGroups.map((group) =>
+                {recentFriendGroups.map((group) =>
                   renderRingChip(
                     group,
                     group.userName.split(" ")[0] || group.userName,
                     () => openGroupViewer(group, true),
                   ),
                 )}
+                {viewedFriendGroups.map((group) =>
+                  renderRingChip(
+                    group,
+                    group.userName.split(" ")[0] || group.userName,
+                    () => openGroupViewer(group, true),
+                    undefined,
+                    { muted: true },
+                  ),
+                )}
               </ScrollView>
-              <View className="mt-3 flex-row items-center justify-between">
-                <Text className="text-xs text-muted">Toca el anillo para ver · mantén Mi estado para más opciones</Text>
-                <Pressable
-                  onPress={openStoryComposeMenu}
-                  accessibilityRole="button"
-                  accessibilityLabel="Más formas de añadir un estado"
-                  style={{ minWidth: 40, minHeight: 40, alignItems: "center", justifyContent: "center" }}
-                >
-                  <IconSymbol name="ellipsis" size={18} color={colors.muted} />
-                </Pressable>
-              </View>
-              {mergedSelfStories.length ? (
-                <View className="mt-3 rounded-2xl border p-3.5" style={{ backgroundColor: colors.surface, borderColor: `${colors.border}AA` }}>
-                  <View className="flex-row items-center justify-between">
-                    <Pressable
-                      onPress={() => {
-                        const idx = groupedStories.findIndex((g) => g.isSelf);
-                        if (idx >= 0) {
-                          setActiveGroupIndex(idx);
-                          setActiveStoryIndex(0);
-                          setProgressTimer(0);
-                        }
-                      }}
-                      className="flex-1 flex-row items-center gap-3"
-                    >
-                      <SegmentedStoryRing stories={mergedSelfStories} avatarUrl={selfForRing.avatarUrl} colors={colors} viewedStoryIds={viewedStoryIds} />
-                      <View>
-                        <Text className="text-base font-bold text-foreground">Mi estado</Text>
-                        <Text className="text-xs text-muted">{isUploading ? (uploadMessage ?? "Publicando…") : `${mergedSelfStories.length} estado${mergedSelfStories.length === 1 ? "" : "s"}`}</Text>
-                      </View>
-                    </Pressable>
-                    <Pressable
-                      onPress={openStoryPicker}
-                      onLongPress={openStoryComposeMenu}
-                      accessibilityRole="button"
-                      accessibilityLabel="Añadir un estado con la cámara"
-                      className="h-10 w-10 items-center justify-center rounded-full"
-                      style={{ backgroundColor: colors.primary }}
-                    >
-                      <IconSymbol name="plus" size={20} color="#FFFFFF" />
-                    </Pressable>
-                  </View>
-                </View>
-              ) : (
-                <Pressable
-                  onPress={openStoryPicker}
-                  onLongPress={openStoryComposeMenu}
-                  className="mt-3 flex-row items-center justify-between rounded-2xl border p-3.5"
-                  style={{ backgroundColor: colors.surface, borderColor: `${colors.border}AA` }}
-                >
-                  <View className="flex-row items-center gap-3">
-                    <View className="h-14 w-14 items-center justify-center rounded-full border-2 border-dashed" style={{ borderColor: colors.primary }}>
-                      <IconSymbol name="camera.fill" size={22} color={colors.primary} />
-                    </View>
-                    <View>
-                      <Text className="text-base font-bold text-foreground">Añadir estado</Text>
-                      <Text className="text-xs text-muted">La cámara se abre al tocar</Text>
-                    </View>
-                  </View>
-                  <IconSymbol name="plus" size={18} color={colors.primary} />
-                </Pressable>
-              )}
             </View>
           );
         })()}
+
         {/* Fallos/subida en el anillo de Mi estado */}
+
+{/* Fallos/subida en el anillo de Mi estado */}
               <Pressable onPress={() => void remove(failedUpload.id)} accessibilityRole="button" accessibilityLabel="Descartar el Estado que no se pudo publicar" className="rounded-xl border px-4 py-2" style={{ borderColor: colors.border }}>
                 <Text className="text-sm font-bold text-foreground">Descartar</Text>
               </Pressable>
