@@ -1,0 +1,24 @@
+  <Text className="text-sm font-medium text-muted text-center">No hay estados recientes de tus amigos.</Text>
+          </View>
+        ) : (
+-          <View className="gap-5">
+-            <View className="gap-3">
+-              <Text className="text-xs font-bold uppercase tracking-wider text-muted">Actualizaciones recientes</Text>
+-              {recentFriendGroups.length ? recentFriendGroups.map((group) => renderFriendGroup(group)) : <Text className="text-sm text-muted">Ya viste todas las actualizaciones nuevas.</Text>}
+-            </View>
+-            {viewedFriendGroups.length ? <View className="gap-3"><Text className="text-xs font-bold uppercase tracking-wider text-muted">Vistos</Text>{viewedFriendGroups.map((group) => renderFriendGroup(group, true))}</View> : null}
+-          </View>
++          <View className="gap-4">
++            <View className="gap-1">
++              <Text style={{ fontSize: 12, fontWeight: "800", letterSpacing: 0.6, color: colors.muted, textTransform: "uppercase" }}>Recientes</Text>
++              {recentFriendGroups.length ? recentFriendGroups.map((group) => renderFriendGroup(group)) : <Text style={{ fontSize: 13, color: colors.muted, marginTop: 6 }}>Ya viste todas las actualizaciones nuevas.</Text>}
++            </View>
++            {viewedFriendGroups.length ? (
++              <View className="gap-1" style={{ marginTop: 8 }}>
++                <Text style={{ fontSize: 12, fontWeight: "800", letterSpacing: 0.6, color: colors.muted, textTransform: "uppercase" }}>Vistos</Text>
++                {viewedFriendGroups.map((group) => renderFriendGroup(group, true))}
++              </View>
++            ) : null}
++          </View>
+         )}
+       </ScrollView>
