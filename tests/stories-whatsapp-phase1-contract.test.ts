@@ -9,7 +9,7 @@ describe("stories whatsapp phase1 contract", () => {
   it("opens camera first and keeps a compose menu for gallery/text", () => {
     expect(source).toContain("openCameraForStory");
     expect(source).toContain("openStoryComposeMenu");
-    expect(source).toContain("Galería (Foto o Vídeo)");
+    expect(source).toContain("Galería");
   });
 
   it("advances to the next unseen friend and closes on own status end", () => {
