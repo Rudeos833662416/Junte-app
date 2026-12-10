@@ -29,6 +29,8 @@ type Props = {
   onRetry: (item: ChatRowMessage) => void;
   renderBody: (item: ChatRowMessage, mine: boolean) => React.ReactNode;
   Swipeable: React.ComponentType<any>;
+  /** Cambia solo en la nota de voz activa para refrescar la barra sin repintar el resto */
+  playbackHint?: number;
 };
 
 function ChatMessageRowImpl({
@@ -41,6 +43,7 @@ function ChatMessageRowImpl({
   onRetry,
   renderBody,
   Swipeable,
+  playbackHint = 0,
 }: Props) {
   const grouped = isSameMessageGroup(item, previous);
   const showDateSeparator = !previous || formatChatDateLabel(item.created_at) !== formatChatDateLabel(previous.created_at);
@@ -144,7 +147,8 @@ function propsAreEqual(prev: Props, next: Props) {
     a.reactions === b.reactions &&
     prev.mine === next.mine &&
     prev.previous?.id === next.previous?.id &&
-    prev.colors.primary === next.colors.primary
+    prev.colors.primary === next.colors.primary &&
+    prev.playbackHint === next.playbackHint
   );
 }
 
