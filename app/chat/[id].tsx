@@ -62,6 +62,7 @@ import {
   clearDraft,
 } from "@/lib/chat-store";
 import { ChatComposerInput } from "@/components/chat-composer-input";
+import { ChatMessageRow } from "@/components/chat-message-row";
 import { ChatOfflineBanner } from "@/components/chat-offline-banner";
 import { downloadIntoCache, ensureCacheDir } from "@/lib/media-cache";
 import { getChatMessageActionPolicy } from "@/lib/chat-message-actions-policy";
@@ -1107,6 +1108,79 @@ export default function ChatScreen() {
     }
   };
 
+
+  const renderMessageBody = useCallback((item: Message, mine: boolean) => {
+    if (item.deleted_at) {
+      return <Text style={{ color: colors.muted, fontStyle: "italic" }}>Mensaje eliminado</Text>;
+    }
+    if (item.kind === "image" || item.kind === "video") {
+      return (
+        <Pressable
+          onPress={() => item.media_url && setViewer({ uri: item.media_url, kind: item.kind === "video" ? "video" : "image", poster: item.media_url })}
+          accessibilityRole="button"
+          accessibilityLabel={item.kind === "video" ? "Abrir vídeo" : "Abrir imagen"}
+        >
+          {item.media_url ? (
+            <View>
+              <Image source={{ uri: item.media_url }} style={{ width: 220, height: 220, borderRadius: 12 }} contentFit="cover" />
+              {item.kind === "video" ? (
+                <View style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0, alignItems: "center", justifyContent: "center" }}>
+                  <View style={{ width: 44, height: 44, borderRadius: 22, backgroundColor: "#00000088", alignItems: "center", justifyContent: "center" }}>
+                    <MaterialIcons name="play-arrow" size={28} color="#FFFFFF" />
+                  </View>
+                </View>
+              ) : null}
+            </View>
+          ) : (
+            <Text style={{ color: mine ? colors.background : colors.muted }}>Media no disponible</Text>
+          )}
+          {item.body ? <Text selectable style={{ color: mine ? colors.background : colors.foreground, marginTop: 6 }}>{item.body}</Text> : null}
+        </Pressable>
+      );
+    }
+    if (item.kind === "audio" || item.audio_path || item.audio_url) {
+      const voiceKey = item.audio_path ?? item.id;
+      const isThisAudio = playingAudioPath === voiceKey;
+      const isThisPlaying = isThisAudio && Boolean(audioPlayerStatus.playing);
+      const totalSec = isThisAudio && Number(audioPlayerStatus.duration ?? 0) > 0
+        ? Number(audioPlayerStatus.duration)
+        : Math.max(1, (item.duration_ms ?? 1000) / 1000);
+      const currentSec = isThisAudio ? Math.max(0, Number(audioPlayerStatus.currentTime ?? 0)) : 0;
+      const progress = totalSec > 0 ? Math.max(0, Math.min(1, currentSec / totalSec)) : 0;
+      const fg = mine ? colors.background : colors.foreground;
+      return (
+        <View style={{ minHeight: 44, minWidth: 200, flexDirection: "row", alignItems: "center", gap: 8 }}>
+          <Pressable
+            onPress={() => void playVoiceMessage(item)}
+            accessibilityRole="button"
+            accessibilityLabel={isThisPlaying ? "Pausar nota de voz" : "Reproducir nota de voz"}
+            style={{ width: 34, height: 34, borderRadius: 17, backgroundColor: mine ? `${colors.background}24` : `${colors.primary}20`, alignItems: "center", justifyContent: "center" }}
+          >
+            <MaterialIcons name={isThisPlaying ? "pause" : "play-arrow"} size={22} color={fg} />
+          </Pressable>
+          <View style={{ flex: 1, height: 4, borderRadius: 2, backgroundColor: mine ? `${colors.background}38` : `${colors.primary}28` }}>
+            <View style={{ width: `${Math.max(progress * 100, isThisPlaying ? 4 : 0)}%`, height: 4, borderRadius: 2, backgroundColor: mine ? colors.background : colors.primary }} />
+          </View>
+          <Text style={{ color: mine ? `${colors.background}CC` : colors.muted, fontSize: 11 }}>
+            {`${Math.floor(currentSec / 60)}:${String(Math.floor(currentSec % 60)).padStart(2, "0")}`}
+          </Text>
+        </View>
+      );
+    }
+    if (item.location_payload) {
+      const name = typeof item.location_payload === "object" && item.location_payload && "name" in (item.location_payload as object)
+        ? String((item.location_payload as { name?: string }).name || "Ubicación")
+        : "Ubicación compartida";
+      return <Text style={{ color: mine ? colors.background : colors.foreground }}>{name}</Text>;
+    }
+    return (
+      <Text selectable style={{ color: mine ? colors.background : colors.foreground, flexShrink: 1, maxWidth: "100%" }}>
+        {item.body}
+      </Text>
+    );
+  }, [audioPlayerStatus.currentTime, audioPlayerStatus.duration, audioPlayerStatus.playing, colors.background, colors.foreground, colors.muted, colors.primary, playVoiceMessage, playingAudioPath]);
+
+
   return (
     <ScreenContainer className="p-5">
       <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : undefined} keyboardVerticalOffset={Platform.OS === "ios" ? 8 : 0}>
@@ -1163,146 +1237,30 @@ export default function ChatScreen() {
               ListEmptyComponent={<View className="flex-1 items-center justify-center py-16"><Text className="text-sm text-muted">Escribe el primer mensaje</Text></View>}
               renderItem={({ item, index }) => {
                 const mine = item.sender_id === user?.id;
-                const previous = messages[index + 1];
-                const grouped = isSameMessageGroup(item, previous);
-                const showDateSeparator = !previous || formatChatDateLabel(item.created_at) !== formatChatDateLabel(previous.created_at);
-                const deliveryStatus = item.mutationStatus === "failed" ? "failed" : item.pending ? "sending" : item.read_at ? "read" : "delivered";
+                const previous = messages[index + 1] as Message | undefined;
                 return (
-                  <View style={{ width: "100%" }}>
-                    <SwipeableMessageBubble
-                      onReply={() => setReplyTarget(item)}
-                      color={colors.primary}
-                      iconColor={colors.background}
-                      onLongPress={() => openMessageActions(item)}
-                      delayLongPress={280}
-                      accessibilityRole="button"
-                      accessibilityLabel="Abrir acciones del mensaje"
-                      style={{
-                        alignSelf: mine ? "flex-end" : "flex-start",
-                        maxWidth: "82%",
-                        marginBottom: grouped ? 2 : 8,
-                        borderRadius: 16,
-                        borderTopLeftRadius: grouped && !mine ? 6 : 16,
-                        borderTopRightRadius: grouped && mine ? 6 : 16,
-                        paddingHorizontal: 12,
-                        paddingVertical: 10,
-                        backgroundColor: mine ? colors.primary : colors.surface,
-                        opacity: item.pending ? 0.65 : 1,
-                      }}
-                    >
-                      {item.reply_to_message_id ? (
-                        <View style={{ borderLeftWidth: 3, borderLeftColor: mine ? `${colors.background}99` : colors.primary, paddingLeft: 8, marginBottom: 6 }}>
-                          <Text style={{ color: mine ? `${colors.background}CC` : colors.primary, fontSize: 10, fontWeight: "800" }}>Cita</Text>
-                          <Text style={{ color: mine ? `${colors.background}CC` : colors.muted, fontSize: 11 }} numberOfLines={2}>{item.reply_to_body || "Mensaje"}</Text>
-                        </View>
-                      ) : null}
-                      {item.kind === "image" || item.kind === "video" ? (
-                        <Pressable
-                          onPress={() => item.media_url && !item.deleted_at && setViewer({ uri: item.media_url, kind: item.kind === "video" ? "video" : "image", trimStartMs: item.trim_start_ms, trimEndMs: item.trim_end_ms, muted: item.is_muted, overlayText: item.overlay_text })}
-                          accessibilityRole="button"
-                          accessibilityLabel={item.kind === "video" ? "Ver vídeo" : "Ver foto"}
-                        >
-                          <View style={{ position: "relative" }}>
-                            {item.kind === "video" && item.media_url ? (
-                              <View pointerEvents="none" style={{ width: 240, height: 260, borderRadius: 14, overflow: "hidden", backgroundColor: "#05070C" }}>
-                                <JuntaVideoPlayer uri={item.media_url} variant="story" muted={true} loop={true} trimStartSec={Math.max(0, (item.trim_start_ms ?? 0) / 1000)} trimEndSec={item.trim_end_ms != null ? item.trim_end_ms / 1000 : null} style={{ width: "100%", height: "100%" }} />
-                              </View>
-                            ) : (
-                              <Image source={{ uri: item.media_url ?? undefined }} style={{ width: 240, maxHeight: 300, minHeight: 160, borderRadius: 14, backgroundColor: "#00000022" }} contentFit="contain" cachePolicy="disk" />
-                            )}
-                            {item.pending ? <View pointerEvents="none" style={{ position: "absolute", inset: 0, alignItems: "center", justifyContent: "center" }}><ActivityIndicator color="#FFFFFF" /></View> : null}
-                            {item.kind === "video" ? (
-                              <View style={{ position: "absolute", inset: 0, alignItems: "center", justifyContent: "center" }}>
-                                <View style={{ width: 44, height: 44, borderRadius: 22, backgroundColor: "#00000088", alignItems: "center", justifyContent: "center" }}>
-                                  <MaterialIcons name="play-arrow" size={28} color="#FFFFFF" />
-                                </View>
-                              </View>
-                            ) : null}
-                            {item.kind === "video" && item.duration_ms ? (
-                              <Text style={{ position: "absolute", bottom: 8, right: 10, color: "#FFFFFF", fontSize: 11, fontWeight: "700", backgroundColor: "#00000088", paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6 }}>
-                                {Math.max(1, Math.floor(item.duration_ms / 1000))}s
-                              </Text>
-                            ) : null}
-                          </View>
-                          {item.body ? <Text style={{ marginTop: 6, color: mine ? colors.background : colors.foreground }}>{item.body}</Text> : null}
-                        </Pressable>
-                      ) : item.kind === "location" && item.location_payload ? (
-                        <Pressable onPress={() => { const lat = item.location_payload?.lat; const lng = item.location_payload?.lng; if (typeof lat === "number" && typeof lng === "number") router.push({ pathname: "/(tabs)/map", params: { focusLat: String(lat), focusLng: String(lng), focusName: item.location_payload?.name ?? "Ubicación compartida", ...(item.location_payload?.venue_id ? { focusVenueId: String(item.location_payload.venue_id) } : {}) } }); }} accessibilityRole="button" accessibilityLabel="Abrir ubicación compartida" style={{ minWidth: 210, paddingVertical: 4 }}>
-                          <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}><MaterialIcons name="location-on" size={30} color={mine ? colors.background : colors.primary} /><View style={{ flex: 1 }}><Text style={{ color: mine ? colors.background : colors.foreground, fontWeight: "800" }}>{item.location_payload.name || "Ubicación compartida"}</Text><Text style={{ color: mine ? `${colors.background}CC` : colors.muted, fontSize: 11, marginTop: 2 }}>Toca para abrir en el mapa</Text></View></View>
-                        </Pressable>
-                      ) : item.kind === "voice_note" && !item.deleted_at ? (() => {
-                        const voiceKey = item.audio_path ?? item.id;
-                        const isThisAudio = playingAudioPath === voiceKey;
-                        const isThisPlaying = isThisAudio && Boolean(audioPlayerStatus.playing);
-                        const totalSec = isThisAudio && Number(audioPlayerStatus.duration ?? 0) > 0
-                          ? Number(audioPlayerStatus.duration)
-                          : Math.max(1, (item.duration_ms ?? 1000) / 1000);
-                        const currentSec = isThisAudio ? Math.max(0, Number(audioPlayerStatus.currentTime ?? 0)) : 0;
-                        const progress = totalSec > 0 ? Math.max(0, Math.min(1, currentSec / totalSec)) : 0;
-                        const fg = mine ? colors.background : colors.foreground;
-                        const trackBg = mine ? `${colors.background}38` : `${colors.primary}28`;
-                        const fillBg = mine ? colors.background : colors.primary;
-                        return (
-                          <View style={{ minHeight: 44, minWidth: 215, flexDirection: "row", alignItems: "center", gap: 8 }}>
-                            <Pressable
-                              onPress={() => void playVoiceMessage(item)}
-                              accessibilityRole="button"
-                              accessibilityLabel={isThisPlaying ? "Pausar nota de voz" : "Reproducir nota de voz"}
-                              style={{ width: 34, height: 34, borderRadius: 17, backgroundColor: mine ? `${colors.background}24` : `${colors.primary}20`, alignItems: "center", justifyContent: "center" }}
-                            >
-                              <MaterialIcons name={isThisPlaying ? "pause" : "play-arrow"} size={22} color={fg} />
-                            </Pressable>
-                            <View style={{ flex: 1, gap: 4 }}>
-                              <Pressable
-                                onLayout={(e) => {
-                                  const w = e.nativeEvent.layout.width;
-                                  setVoiceBarWidths((prev) => (prev[voiceKey] === w ? prev : { ...prev, [voiceKey]: w }));
-                                }}
-                                onPress={(e) => seekVoiceMessage(item, e.nativeEvent.locationX, voiceBarWidths[voiceKey] ?? 120)}
-                                style={{ height: 22, justifyContent: "center" }}
-                                accessibilityLabel="Buscar en la nota de voz"
-                              >
-                                <View style={{ height: 4, borderRadius: 2, backgroundColor: trackBg }}>
-                                  <View style={{ width: `${progress * 100}%`, height: 4, borderRadius: 2, backgroundColor: fillBg }} />
-                                </View>
-                              </Pressable>
-                              <Text style={{ fontSize: 11, fontWeight: "700", color: fg, opacity: 0.85, fontVariant: ["tabular-nums"] }}>
-                                {formatVoiceTimer((isThisAudio && currentSec > 0 ? currentSec : totalSec) * 1000)}
-                              </Text>
-                            </View>
-                            {isThisAudio ? (
-                              <Pressable
-                                onPress={cycleVoicePlaybackSpeed}
-                                accessibilityRole="button"
-                                accessibilityLabel={`Velocidad ${voicePlaybackSpeed}x`}
-                                style={{ paddingHorizontal: 7, paddingVertical: 4, borderRadius: 10, backgroundColor: mine ? `${colors.background}28` : `${colors.primary}22` }}
-                              >
-                                <Text style={{ color: fg, fontSize: 11, fontWeight: "800" }}>{voicePlaybackSpeed}x</Text>
-                              </Pressable>
-                            ) : null}
-                          </View>
-                        );
-                      })() : (
-                        <Text selectable style={{ color: item.deleted_at ? colors.muted : mine ? colors.background : colors.foreground, fontStyle: item.deleted_at ? "italic" : "normal", flexShrink: 1, maxWidth: "100%" }}>{item.deleted_at ? "Mensaje eliminado" : item.body}</Text>
-                      )}
-                      {Object.keys(countMessageReactions(item.reactions)).length > 0 ? <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4, marginTop: 6 }}>{Object.entries(countMessageReactions(item.reactions)).map(([emoji, count]) => <Text key={emoji} style={{ color: mine ? colors.background : colors.foreground, fontSize: 12, backgroundColor: mine ? `${colors.background}33` : `${colors.primary}18`, borderRadius: 10, paddingHorizontal: 6, paddingVertical: 2 }}>{emoji} {count}</Text>)}</View> : null}
-                      <View className="mt-1 flex-row items-center justify-end gap-1">
-                        <Text style={{ fontSize: 10, color: mine ? `${colors.background}CC` : colors.muted }}>
-                          {new Date(item.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}{item.edited_at ? " · editado" : ""}
-                        </Text>
-                        {mine ? (
-                          deliveryStatus === "failed" ? <Pressable onPress={() => void retryTextMessage(item)} accessibilityRole="button" accessibilityLabel="Reintentar envío" style={{ minHeight: 32, justifyContent: "center", marginRight: 4 }}><Text style={{ color: colors.error, fontSize: 10, fontWeight: "800" }}>Reintentar envío</Text></Pressable> :
-                          deliveryStatus === "sending" ? <MaterialIcons name="schedule" size={12} color={`${colors.background}CC`} /> :
-                          <MaterialIcons name="done-all" size={14} color={deliveryStatus === "read" ? "#7DD3FC" : `${colors.background}CC`} />
-                        ) : null}
-                      </View>
-                    </SwipeableMessageBubble>
-                    {showDateSeparator ? (
-                      <View style={{ width: "100%", alignItems: "center", marginTop: 12, marginBottom: 4 }}>
-                        <Text style={{ color: colors.muted, fontSize: 10, fontWeight: "800", letterSpacing: 0.6 }}>{formatChatDateLabel(item.created_at)}</Text>
-                      </View>
-                    ) : null}
-                  </View>
+                  <ChatMessageRow
+                    item={item}
+                    previous={previous}
+                    mine={mine}
+                    colors={{
+                      primary: colors.primary,
+                      background: colors.background,
+                      surface: colors.surface,
+                      muted: colors.muted,
+                      error: colors.error,
+                    }}
+                    onReply={setReplyTarget}
+                    onLongPress={openMessageActions}
+                    onRetry={(row) => void retryTextMessage(row as Message)}
+                    renderBody={(row, isMine) => renderMessageBody(row as Message, isMine)}
+                    Swipeable={SwipeableMessageBubble}
+                    playbackHint={
+                      (item.audio_path ?? item.id) === playingAudioPath
+                        ? Number(audioPlayerStatus.currentTime ?? 0)
+                        : 0
+                    }
+                  />
                 );
               }}
             />

@@ -398,7 +398,7 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
 
   useEffect(() => {
     onUnseenCountChange?.(recentFriendGroups.length);
-  }, [onUnseenCountChange, recentFriendGroups.length]);
+  }, [onUnseenCountChange, recentFriendGroups.length, viewedStoryIds]);
 
 
   // Optimización: la edad relativa se calcula una vez por historia (en la carga)
@@ -1050,12 +1050,15 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
     if (!storyId) return;
     setShowViewers(false);
     const isCachedVideo = activeStory.media_type === "video" && Boolean(activeStory.media_url && resolvedVideoCache.has(activeStory.media_url));
-    setIsStoryMediaLoading(activeStory.media_type === "video" && !isCachedVideo);
+    setIsStoryMediaLoading(
+      (activeStory.media_type === "video" && !isCachedVideo)
+      || (activeStory.media_type === "image" && Boolean(activeStory.media_url))
+    );
     setVideoMuted(false);
     videoAdvancedStoryRef.current = null;
     let cancelled = false;
     const loadingFallback = activeStory.media_type === "video"
-      ? setTimeout(() => setIsStoryMediaLoading(false), 1500)
+      ? setTimeout(() => setIsStoryMediaLoading(false), 12000)
       : null;
     if (activeStory.media_type === "image") {
       if (activeStory.media_url) void RNImage.prefetch(activeStory.media_url).finally(() => { if (!cancelled) setIsStoryMediaLoading(false); });
@@ -1078,7 +1081,7 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
   }, [activeStory?.id]);
 
   const handleVideoTimeUpdate = useCallback((currentTime: number, duration: number) => {
-    if (!activeStory || activeStory.media_type !== "video" || !duration || !Number.isFinite(duration)) return;
+    if (!activeStory || activeStory.media_type !== "video" || !duration || !Number.isFinite(duration) || isStoryMediaLoading) return;
     const trimStart = Math.max(0, activeStory.trim_start_sec ?? 0);
     const trimEnd = Math.min(duration, activeStory.trim_end_sec ?? duration);
     const visibleDuration = Math.max(trimEnd - trimStart, 0.1);
@@ -1087,7 +1090,7 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
       videoAdvancedStoryRef.current = activeStory.id;
       advanceActiveStory();
     }
-  }, [activeStory, advanceActiveStory]);
+  }, [activeStory, advanceActiveStory, isStoryMediaLoading]);
 
   const handleViewerTouchStart = (event: { nativeEvent: { pageX: number; pageY: number } }) => {
     setIsPaused(true);
@@ -1184,23 +1187,6 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
     </Pressable>
   );
 
-  const renderFriendGroup = (group: GroupedStoryUser, muted = false) => (
-    <Pressable
-      key={group.userId}
-      onPress={() => openGroupViewer(group, true)}
-      className="flex-row items-center justify-between rounded-2xl border p-3.5 shadow-sm"
-      style={{ backgroundColor: colors.surface, borderColor: `${colors.border}AA`, opacity: muted ? 0.62 : 1 }}
-    >
-      <View className="flex-row items-center gap-3">
-        <SegmentedStoryRing stories={group.stories} avatarUrl={group.avatarUrl} colors={colors} viewedStoryIds={viewedStoryIds} />
-        <View>
-          <Text className="text-base font-bold text-foreground">{group.userName}</Text>
-          <Text className="text-xs text-muted">{group.stories.length} estado{group.stories.length === 1 ? "" : "s"}</Text>
-        </View>
-      </View>
-      <IconSymbol name="chevron.right" size={18} color={colors.muted} />
-    </Pressable>
-  );
 
   return (
     <ScreenContainer className={embedded ? "flex-1" : "px-5 pt-3"}>
@@ -1305,24 +1291,23 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
 
         {/* Fallos/subida se reflejan en el anillo de Mi estado */}
 
-        {/* Recientes */}
+        {/* Estados: solo carrusel de anillos (sin lista duplicada) */}
         {isLoading ? (
-          <View accessibilityLabel="Cargando estados" className="gap-3"><View className="h-20 rounded-2xl" style={{ backgroundColor: `${colors.border}55` }} /><View className="h-20 rounded-2xl" style={{ backgroundColor: `${colors.border}55` }} /></View>
+          <View accessibilityLabel="Cargando estados" className="gap-3 mt-2">
+            <View className="h-16 rounded-2xl" style={{ backgroundColor: `${colors.border}55` }} />
+          </View>
         ) : loadError ? (
-          <View className="rounded-2xl border p-6 items-center" style={{ borderColor: `${colors.error}66`, backgroundColor: `${colors.error}12` }}><Text className="text-center text-sm text-foreground">{loadError}</Text><Pressable onPress={() => void handleRefresh()} accessibilityRole="button" accessibilityLabel="Reintentar cargar estados" style={{ minHeight: 44, justifyContent: "center" }}><Text className="font-bold" style={{ color: colors.primary }}>Reintentar</Text></Pressable></View>
+          <View className="mt-2 rounded-2xl border p-6 items-center" style={{ borderColor: `${colors.error}66`, backgroundColor: `${colors.error}12` }}>
+            <Text className="text-center text-sm text-foreground">{loadError}</Text>
+            <Pressable onPress={() => void handleRefresh()} accessibilityRole="button" accessibilityLabel="Reintentar cargar estados" style={{ minHeight: 44, justifyContent: "center" }}>
+              <Text className="font-bold" style={{ color: colors.primary }}>Reintentar</Text>
+            </Pressable>
+          </View>
         ) : friendGroups.length === 0 ? (
-          <View className="rounded-2xl border border-dashed p-8 items-center justify-center" style={{ borderColor: colors.border }}>
-            <Text className="text-sm font-medium text-muted text-center">No hay estados recientes de tus amigos.</Text>
-          </View>
-        ) : (
-          <View className="gap-5">
-            <View className="gap-3">
-              <Text className="text-xs font-bold uppercase tracking-wider text-muted">Recientes</Text>
-              {recentFriendGroups.length ? recentFriendGroups.map((group) => renderFriendGroup(group)) : <Text className="text-sm text-muted">Ya viste todas las actualizaciones nuevas.</Text>}
-            </View>
-            {viewedFriendGroups.length ? <View className="gap-3"><Text className="text-xs font-bold uppercase tracking-wider text-muted">Vistos</Text>{viewedFriendGroups.map((group) => renderFriendGroup(group, true))}</View> : null}
-          </View>
-        )}
+          <Text className="mt-3 text-sm text-muted">No hay estados recientes de tus amigos.</Text>
+        ) : recentFriendGroups.length === 0 ? (
+          <Text className="mt-3 text-sm text-muted">Ya viste todas las actualizaciones nuevas.</Text>
+        ) : null}
       </ScrollView>
 
       <StoryPrivacySettingsModal
