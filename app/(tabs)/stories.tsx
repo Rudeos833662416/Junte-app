@@ -650,12 +650,7 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
   };
 
   const openStoryComposeMenu = () => {
-    Alert.alert("Añadir estado", "Elige cómo crear tu estado", [
-      { text: "Cámara", onPress: () => void openCameraForStory() },
-      { text: "Galería", onPress: () => void pickMedia() },
-      { text: "Texto", onPress: () => setShowTextCreator(true) },
-      { text: "Cancelar", style: "cancel" },
-    ]);
+    void pickMedia();
   };
 
   const pickMedia = async () => {
@@ -1176,9 +1171,18 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
           uploading={options?.uploading}
         />
         {group.isSelf ? (
-          <View style={{ position: "absolute", right: -1, bottom: -1, width: 22, height: 22, borderRadius: 11, backgroundColor: options?.failed ? colors.error : colors.primary, alignItems: "center", justifyContent: "center", borderWidth: 2, borderColor: colors.background }}>
-            <IconSymbol name={options?.failed ? "xmark" : "plus"} size={11} color="#FFFFFF" />
-          </View>
+          <Pressable
+            onPress={() => {
+              if (options?.failed) return;
+              openStoryComposeMenu();
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="Añadir estado"
+            hitSlop={12}
+            style={{ position: "absolute", right: -2, bottom: -2, width: 26, height: 26, borderRadius: 13, backgroundColor: options?.failed ? colors.error : colors.primary, alignItems: "center", justifyContent: "center", borderWidth: 2, borderColor: colors.background, zIndex: 5 }}
+          >
+            <IconSymbol name={options?.failed ? "xmark" : "plus"} size={12} color="#FFFFFF" />
+          </Pressable>
         ) : null}
       </View>
       <Text numberOfLines={1} style={{ maxWidth: 78, textAlign: "center", fontSize: 11, fontWeight: "700", color: options?.muted ? colors.muted : colors.foreground }}>
@@ -1396,8 +1400,8 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
             </View> : null}
 
             <View pointerEvents="none" style={{ position: "absolute", inset: 0, zIndex: 1, alignItems: "center", justifyContent: "center" }}>
-              {activeStory.media_type === "video" && activeStory.media_url ? <><StoryVideo key={`story-video-${activeStory.id}`} uri={activeStory.media_url} muted={videoMuted || Boolean(activeStory.is_muted)} paused={isPaused || showViewers} trimStart={activeStory.trim_start_sec ?? 0} trimEnd={activeStory.trim_end_sec} onReady={() => setIsStoryMediaLoading(false)} onTimeUpdate={handleVideoTimeUpdate} />{activeStory.text_content ? <View pointerEvents="none" style={{ position: "absolute", left: 24, right: 24, top: "42%", alignItems: "center" }}><Text style={{ color: "#FFFFFF", fontSize: 26, fontWeight: "800", textAlign: "center", textShadowColor: "rgba(0,0,0,0.7)", textShadowOffset: { width: 0, height: 2 }, textShadowRadius: 6 }}>{activeStory.text_content}</Text></View> : null}</> : activeStory.media_type === "text" ? <View style={{ width: "100%", height: "100%", alignItems: "center", justifyContent: "center", padding: 32, backgroundColor: activeStory.text_background_color || colors.primary }}><Text style={{ color: "#FFFFFF", fontFamily: activeStory.text_font_family || "System", fontSize: 30, fontWeight: "800", textAlign: "center" }}>{activeStory.text_content}</Text></View> : activeStory.media_url ? <ExpoImage source={{ uri: activeStory.media_url }} style={{ width: "100%", height: "100%" }} contentFit="contain" cachePolicy="disk" transition={120} onLoad={() => setIsStoryMediaLoading(false)} onError={() => setIsStoryMediaLoading(false)} /> : null}
-              {isStoryMediaLoading ? <View style={{ position: "absolute", inset: 0, alignItems: "center", justifyContent: "center", backgroundColor: "rgba(0,0,0,0.22)" }}><View style={{ width: "72%", height: "58%", borderRadius: 18, backgroundColor: "rgba(255,255,255,0.08)" }} /><ActivityIndicator color="#FFFFFF" size="large" style={{ position: "absolute" }} /></View> : null}
+              {activeStory.media_type === "video" && activeStory.media_url ? <><StoryVideo key={`story-video-${activeStory.id}`} uri={activeStory.media_url} muted={videoMuted || Boolean(activeStory.is_muted)} paused={isPaused || showViewers} trimStart={activeStory.trim_start_sec ?? 0} trimEnd={activeStory.trim_end_sec} onReady={() => setIsStoryMediaLoading(false)} onTimeUpdate={handleVideoTimeUpdate} />{activeStory.text_content ? <View pointerEvents="none" style={{ position: "absolute", left: 24, right: 24, top: "42%", alignItems: "center" }}><Text style={{ color: "#FFFFFF", fontSize: 26, fontWeight: "800", textAlign: "center", textShadowColor: "rgba(0,0,0,0.7)", textShadowOffset: { width: 0, height: 2 }, textShadowRadius: 6 }}>{activeStory.text_content}</Text></View> : null}</> : activeStory.media_type === "text" ? <View style={{ width: "100%", height: "100%", alignItems: "center", justifyContent: "center", padding: 32, backgroundColor: activeStory.text_background_color || colors.primary }}><Text style={{ color: "#FFFFFF", fontFamily: activeStory.text_font_family || "System", fontSize: 30, fontWeight: "800", textAlign: "center" }}>{activeStory.text_content}</Text></View> : activeStory.media_url ? <ExpoImage source={{ uri: activeStory.media_url }} style={{ width: "100%", height: "100%" }} contentFit="contain" cachePolicy="disk" transition={520} onLoad={() => setIsStoryMediaLoading(false)} onError={() => setIsStoryMediaLoading(false)} /> : null}
+              {isStoryMediaLoading ? <View pointerEvents="none" style={{ position: "absolute", inset: 0, alignItems: "center", justifyContent: "center", backgroundColor: "rgba(0,0,0,0.35)" }}><View style={{ width: "78%", height: "62%", borderRadius: 20, backgroundColor: "rgba(255,255,255,0.06)" }} /><ActivityIndicator color="#FFFFFF" size="large" style={{ position: "absolute" }} /></View> : null}
             </View>
 
             <View pointerEvents="none" style={{ position: "absolute", left: 0, right: 0, bottom: 120, alignItems: "center", zIndex: 5 }}>
@@ -1406,52 +1410,65 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
 
             <View style={{ position: "absolute", top: 115, bottom: 150, left: 0, right: 0, zIndex: 2, flexDirection: "row" }}>
               <Pressable
-                onTouchStart={(event) => { setIsPaused(true); touchStartRef.current = { x: event.nativeEvent.pageX, y: event.nativeEvent.pageY, at: Date.now() }; }}
-                onTouchEnd={(event) => {
-                  setIsPaused(false);
-                  const start = touchStartRef.current;
-                  touchStartRef.current = null;
-                  if (!start) return;
-                  const dx = event.nativeEvent.pageX - start.x;
-                  const dy = event.nativeEvent.pageY - start.y;
-                  if (dy < -80) { onSwipeUp(); return; }
-                  const isShortTap = Date.now() - start.at < 300 && Math.abs(dx) < 24 && Math.abs(dy) < 24;
-                  if ((dx > 60 && Math.abs(dx) > Math.abs(dy)) || isShortTap) {
-                    if (isShortTap && handleStoryTap()) return;
-                    if (activeStoryIndex > 0) { setActiveStoryIndex((index) => index - 1); setProgressTimer(0); }
-                    else if (activeGroupIndex !== null && activeGroupIndex > 0) { setActiveGroupIndex((index) => (index !== null ? index - 1 : null)); setActiveStoryIndex(0); setProgressTimer(0); }
+                onPress={() => {
+                  if (activeStoryIndex > 0) {
+                    setActiveStoryIndex((index) => index - 1);
+                    setProgressTimer(0);
+                    return;
+                  }
+                  if (activeGroupIndex !== null && activeGroupIndex > 0) {
+                    const prev = activeGroupIndex - 1;
+                    const prevGroup = groupedStories[prev];
+                    setActiveGroupIndex(prev);
+                    setActiveStoryIndex(Math.max(0, (prevGroup?.stories.length ?? 1) - 1));
+                    setProgressTimer(0);
                   }
                 }}
-                style={{ flex: 1 }}
+                onLongPress={() => setIsPaused(true)}
+                onPressOut={() => setIsPaused(false)}
+                accessibilityRole="button"
+                accessibilityLabel="Estado anterior"
+                style={{ flex: 0.35 }}
               />
               <Pressable
-                onTouchStart={(event) => { setIsPaused(true); touchStartRef.current = { x: event.nativeEvent.pageX, y: event.nativeEvent.pageY, at: Date.now() }; }}
-                onTouchEnd={(event) => {
-                  setIsPaused(false);
-                  const start = touchStartRef.current;
-                  touchStartRef.current = null;
-                  if (!start) return;
-                  const dx = event.nativeEvent.pageX - start.x;
-                  const dy = event.nativeEvent.pageY - start.y;
-                  if (dy < -80) { onSwipeUp(); return; }
-                  const isShortTap = Date.now() - start.at < 300 && Math.abs(dx) < 24 && Math.abs(dy) < 24;
-                  if ((dx < -60 && Math.abs(dx) > Math.abs(dy)) || isShortTap) {
-                    if (isShortTap && handleStoryTap()) return;
-                    if (activeStoryIndex < activeGroup.stories.length - 1) { setActiveStoryIndex((index) => index + 1); setProgressTimer(0); }
-                    else advanceActiveStory();
+                onPress={() => {
+                  if (activeStoryIndex < activeGroup.stories.length - 1) {
+                    setActiveStoryIndex((index) => index + 1);
+                    setProgressTimer(0);
+                    return;
                   }
+                  advanceActiveStory();
                 }}
-                style={{ flex: 1 }}
+                onLongPress={() => setIsPaused(true)}
+                onPressOut={() => setIsPaused(false)}
+                accessibilityRole="button"
+                accessibilityLabel="Siguiente estado"
+                style={{ flex: 0.65 }}
               />
             </View>
 
             {!isChromeHidden ? <View style={{ position: "absolute", left: 16, right: 16, bottom: isKeyboardVisible ? keyboardHeight + 8 : Math.max(insets.bottom + 12, 28), zIndex: 4 }}>
               {activeStory.caption ? <Text style={{ marginBottom: 12, paddingHorizontal: 14, color: "#FFFFFF", textAlign: "center", fontSize: 14, fontWeight: "600" }}>{activeStory.caption}</Text> : null}
               {activeGroup.isSelf ? (
-                <Pressable onPress={(event) => { stopEventPropagation(event); void loadViewers(activeStory.id); }} accessibilityRole="button" accessibilityLabel="Ver quién vio este estado" style={{ minHeight: 44, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, borderRadius: 24, paddingHorizontal: 18, backgroundColor: "rgba(0,0,0,0.68)" }}>
-                  <IconSymbol name="eye" size={17} color="#FFFFFF" />
-                  <Text style={{ color: "#FFFFFF", fontSize: 13, fontWeight: "800" }}>Visto por {viewerCountByStory[activeStory.id] ?? viewers.length} personas</Text>
-                </Pressable>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+                  <Pressable
+                    onPress={(event) => {
+                      stopEventPropagation(event);
+                      closeStoryViewer();
+                      openStoryComposeMenu();
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel="Añadir otro estado"
+                    style={{ minHeight: 44, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, borderRadius: 24, paddingHorizontal: 16, backgroundColor: colors.primary }}
+                  >
+                    <IconSymbol name="plus" size={16} color="#FFFFFF" />
+                    <Text style={{ color: "#FFFFFF", fontSize: 13, fontWeight: "800" }}>Añadir</Text>
+                  </Pressable>
+                  <Pressable onPress={(event) => { stopEventPropagation(event); void loadViewers(activeStory.id); }} accessibilityRole="button" accessibilityLabel="Ver quién vio este estado" style={{ flex: 1, minHeight: 44, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, borderRadius: 24, paddingHorizontal: 14, backgroundColor: "rgba(0,0,0,0.68)" }}>
+                    <IconSymbol name="eye" size={17} color="#FFFFFF" />
+                    <Text style={{ color: "#FFFFFF", fontSize: 13, fontWeight: "800" }}>Visto por {viewerCountByStory[activeStory.id] ?? viewers.length}</Text>
+                  </Pressable>
+                </View>
               ) : (
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
                   <View style={{ flex: 1, minHeight: 46, flexDirection: "row", alignItems: "center", borderRadius: 24, paddingLeft: 14, paddingRight: 6, backgroundColor: "rgba(0,0,0,0.68)" }}>
