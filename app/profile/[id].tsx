@@ -29,7 +29,9 @@ function displayName(profile: PublicProfile) {
 export default function PublicProfileScreen() {
   const colors = useColors();
   const { user } = useAuth({ autoFetch: true });
+  const userId = user?.id;
   const { id } = useLocalSearchParams<{ id: string }>();
+  const profileId = typeof id === "string" ? id : Array.isArray(id) ? id[0] : undefined;
   const [profile, setProfile] = useState<PublicProfile | null>(null);
   const [friendship, setFriendship] = useState<Friendship | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -40,19 +42,19 @@ export default function PublicProfileScreen() {
   const [isRefreshing, setIsRefreshing] = useState(false);
 
   const loadProfile = useCallback(async () => {
-    if (!id) return;
+    if (!profileId) return;
     try {
       if (!hasLoadedProfileOnce.current) setIsLoading(true);
-      const { data: visibleProfiles, error } = await supabase.rpc("get_visible_profiles", { p_ids: [id] });
+      const { data: visibleProfiles, error } = await supabase.rpc("get_visible_profiles", { p_ids: [profileId] });
       if (error) throw error;
       const row = ((visibleProfiles ?? []) as (PublicProfile & { bio?: string | null })[])[0] ?? null;
       setProfile(row ? { ...row, bio: row.bio ?? null } : null);
 
-      if (user && user.id !== id) {
+      if (userId && userId !== profileId) {
           const { data: friendshipRows } = await supabase
             .from("friendships")
           .select("id, user_id, friend_id, status")
-          .or(`and(user_id.eq.${user.id},friend_id.eq.${id}),and(user_id.eq.${id},friend_id.eq.${user.id})`)
+          .or(`and(user_id.eq.${userId},friend_id.eq.${profileId}),and(user_id.eq.${profileId},friend_id.eq.${userId})`)
           .limit(1);
         setFriendship((friendshipRows?.[0] as Friendship | undefined) ?? null);
       }
@@ -62,7 +64,7 @@ export default function PublicProfileScreen() {
       hasLoadedProfileOnce.current = true;
       setIsLoading(false);
     }
-  }, [id, user]);
+  }, [profileId, userId]);
 
   const handleRefresh = useCallback(async () => { setIsRefreshing(true); try { await loadProfile(); } finally { setIsRefreshing(false); } }, [loadProfile]);
 
@@ -74,31 +76,46 @@ export default function PublicProfileScreen() {
   );
 
   useEffect(() => {
-    if (!user || !id || user.id === id) return;
-    const channel = supabase.channel(`profile-unread-${user.id}-${id}`);
-    channel.on("postgres_changes", { event: "*", schema: "public", table: "profiles", filter: `id=eq.${id}` }, () =>
+    if (!userId || !profileId || userId === profileId) return;
+    const channel = supabase.channel(`profile-${userId}-${profileId}`);
+    channel.on("postgres_changes", { event: "*", schema: "public", table: "profiles", filter: `id=eq.${profileId}` }, () =>
       void loadProfile(),
     );
-    channel.on("postgres_changes", { event: "*", schema: "public", table: "friendships" }, () => void loadProfile());
-    channel.subscribe();
+    channel.on(
+      "postgres_changes",
+      { event: "*", schema: "public", table: "friendships", filter: `user_id=eq.${userId}` },
+      (payload) => {
+        const row = (payload.new ?? payload.old) as { friend_id?: string; user_id?: string } | undefined;
+        if (row?.friend_id === profileId || row?.user_id === profileId) void loadProfile();
+      },
+    );
+    channel.on(
+      "postgres_changes",
+      { event: "*", schema: "public", table: "friendships", filter: `friend_id=eq.${userId}` },
+      (payload) => {
+        const row = (payload.new ?? payload.old) as { friend_id?: string; user_id?: string } | undefined;
+        if (row?.friend_id === profileId || row?.user_id === profileId) void loadProfile();
+      },
+    );
+    void channel.subscribe();
     return () => {
       void supabase.removeChannel(channel);
     };
-  }, [id, user, loadProfile]);
+  }, [profileId, userId, loadProfile]);
 
   const sendFriendRequest = async () => {
-    if (!user || !profile || user.id === profile.id || isSending) return;
+    if (!userId || !profile || userId === profile.id || isSending) return;
     try {
       setIsSending(true);
       const { data, error } = await supabase
         .from("friendships")
         .insert({
-          user_id: user.id,
+          user_id: userId,
           friend_id: profile.id,
           status: "pending",
           request_message: requestMessage.trim() || null,
         })
-        .select("user_id, friend_id, status")
+        .select("id, user_id, friend_id, status")
         .single();
       if (error) throw error;
       setFriendship(data as Friendship);
@@ -174,10 +191,71 @@ export default function PublicProfileScreen() {
             .delete()
             .eq("id", friendship.id)
             .eq("status", "blocked")
-            .or(`user_id.eq.${user.id},friend_id.eq.${user.id}`);
+            .or(`user_id.eq.${userId},friend_id.eq.${userId}`);
           if (error) return Alert.alert("No se pudo desbloquear", error.message);
           setFriendship(null);
           Alert.alert("Usuario desbloqueado", "Ahora puedes enviar una nueva solicitud si lo deseas.");
+        },
+      },
+    ]);
+  };
+
+
+  const openChat = () => {
+    if (!profile) return;
+    router.push({
+      pathname: "/chat/[id]",
+      params: { id: profile.id, name: displayName(profile), avatarUrl: profile.avatar_url ?? "" },
+    });
+  };
+
+  const respondToIncoming = async (status: "accepted" | "rejected") => {
+    if (!userId || !friendship || friendship.friend_id !== userId || friendship.status !== "pending") return;
+    try {
+      if (status === "rejected") {
+        const { error } = await supabase
+          .from("friendships")
+          .delete()
+          .eq("id", friendship.id)
+          .eq("friend_id", userId)
+          .eq("status", "pending");
+        if (error) throw error;
+        setFriendship(null);
+        Alert.alert("Solicitud rechazada", "La solicitud se eliminó.");
+      } else {
+        const { data, error } = await supabase
+          .from("friendships")
+          .update({ status: "accepted" })
+          .eq("id", friendship.id)
+          .eq("friend_id", userId)
+          .eq("status", "pending")
+          .select("id, user_id, friend_id, status")
+          .single();
+        if (error) throw error;
+        setFriendship(data as Friendship);
+        Alert.alert("Solicitud aceptada", `Ahora eres amigo de ${profile ? displayName(profile) : "este usuario"}.`);
+      }
+    } catch (error) {
+      Alert.alert("No se pudo responder", error instanceof Error ? error.message : "Inténtalo de nuevo.");
+    }
+  };
+
+  const cancelOutgoingRequest = () => {
+    if (!friendship || !userId || !profile) return;
+    Alert.alert("Cancelar solicitud", `¿Quieres cancelar la solicitud a ${displayName(profile)}?`, [
+      { text: "No", style: "cancel" },
+      {
+        text: "Cancelar solicitud",
+        style: "destructive",
+        onPress: async () => {
+          const { error } = await supabase
+            .from("friendships")
+            .delete()
+            .eq("id", friendship.id)
+            .eq("user_id", userId)
+            .eq("status", "pending");
+          if (error) return Alert.alert("No se pudo cancelar", error.message);
+          setFriendship(null);
         },
       },
     ]);
@@ -213,10 +291,12 @@ export default function PublicProfileScreen() {
   }
 
   const name = displayName(profile);
-  const isSelf = user?.id === profile.id;
+  const isSelf = userId === profile.id;
   const isAccepted = friendship?.status === "accepted";
   const isPending = friendship?.status === "pending";
   const isBlocked = friendship?.status === "blocked";
+  const isIncomingPending = Boolean(isPending && friendship && userId && friendship.friend_id === userId);
+  const isOutgoingPending = Boolean(isPending && friendship && userId && friendship.user_id === userId);
 
   return (
     <ScreenContainer className="p-5">
@@ -304,39 +384,63 @@ export default function PublicProfileScreen() {
                     style={{ borderColor: colors.border }}
                   />
                 ) : null}
-                <Pressable
-                  disabled={isSending || isAccepted || isPending || isBlocked}
-                  onPress={() => void sendFriendRequest()}
-                  style={({ pressed }) => ({
-                    marginTop: 18,
-                    minHeight: 48,
-                    minWidth: 220,
-                    alignItems: "center",
-                    justifyContent: "center",
-                    borderRadius: 15,
-                    backgroundColor: isAccepted || isPending || isBlocked ? colors.surface : colors.primary,
-                    borderWidth: isAccepted || isPending || isBlocked ? 1 : 0,
-                    borderColor: colors.border,
-                    opacity: isSending ? 0.55 : pressed ? 0.82 : 1,
-                  })}
-                >
-                  <Text
-                    className="font-bold"
-                    style={{ color: isAccepted || isPending || isBlocked ? colors.foreground : colors.background }}
+                {!isAccepted && !isPending && !isBlocked ? (
+                  <Pressable
+                    disabled={isSending}
+                    onPress={() => void sendFriendRequest()}
+                    style={({ pressed }) => ({
+                      marginTop: 18,
+                      minHeight: 48,
+                      minWidth: 220,
+                      alignItems: "center",
+                      justifyContent: "center",
+                      borderRadius: 15,
+                      backgroundColor: colors.primary,
+                      opacity: isSending ? 0.55 : pressed ? 0.82 : 1,
+                    })}
                   >
-                    {isAccepted
-                      ? "Ya son amigos"
-                      : isPending
-                        ? "Solicitud pendiente"
-                        : isBlocked
-                          ? "Usuario bloqueado"
-                        : isSending
-                          ? "Enviando…"
-                          : "Enviar solicitud"}
-                  </Text>
-                </Pressable>
+                    <Text className="font-bold" style={{ color: colors.background }}>
+                      {isSending ? "Enviando…" : "Enviar solicitud"}
+                    </Text>
+                  </Pressable>
+                ) : null}
+                {isIncomingPending ? (
+                  <View style={{ width: "100%", marginTop: 18, gap: 10 }}>
+                    <Text className="text-center text-sm text-muted">Te envió una solicitud de amistad</Text>
+                    <Pressable
+                      onPress={() => void respondToIncoming("accepted")}
+                      style={({ pressed }) => ({ minHeight: 48, alignItems: "center", justifyContent: "center", borderRadius: 15, backgroundColor: colors.primary, opacity: pressed ? 0.82 : 1 })}
+                    >
+                      <Text className="font-bold" style={{ color: colors.background }}>Aceptar solicitud</Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => void respondToIncoming("rejected")}
+                      style={({ pressed }) => ({ minHeight: 46, alignItems: "center", justifyContent: "center", borderRadius: 12, borderWidth: 1, borderColor: colors.border, opacity: pressed ? 0.7 : 1 })}
+                    >
+                      <Text style={{ color: colors.foreground, fontWeight: "700" }}>Rechazar</Text>
+                    </Pressable>
+                  </View>
+                ) : null}
+                {isOutgoingPending ? (
+                  <View style={{ width: "100%", marginTop: 18, gap: 10, alignItems: "center" }}>
+                    <View style={{ minHeight: 48, minWidth: 220, alignItems: "center", justifyContent: "center", borderRadius: 15, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface }}>
+                      <Text className="font-bold" style={{ color: colors.foreground }}>Solicitud pendiente</Text>
+                    </View>
+                    <Pressable onPress={cancelOutgoingRequest} style={({ pressed }) => ({ minHeight: 44, opacity: pressed ? 0.7 : 1 })}>
+                      <Text style={{ color: colors.muted, fontWeight: "600" }}>Cancelar solicitud</Text>
+                    </Pressable>
+                  </View>
+                ) : null}
                 {isAccepted ? (
-                  <View style={{ width: "100%", marginTop: 12, gap: 10 }}>
+                  <View style={{ width: "100%", marginTop: 18, gap: 10 }}>
+                    <Pressable
+                      onPress={openChat}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Enviar mensaje a ${name}`}
+                      style={({ pressed }) => ({ minHeight: 48, alignItems: "center", justifyContent: "center", borderRadius: 15, backgroundColor: colors.primary, opacity: pressed ? 0.82 : 1 })}
+                    >
+                      <Text className="font-bold" style={{ color: colors.background }}>Enviar mensaje</Text>
+                    </Pressable>
                     <Pressable
                       onPress={removeFriend}
                       style={({ pressed }) => ({ minHeight: 46, alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: colors.border, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 10, opacity: pressed ? 0.7 : 1 })}
@@ -354,7 +458,7 @@ export default function PublicProfileScreen() {
                   <Pressable
                     onPress={unblockUser}
                     style={({ pressed }) => ({
-                      marginTop: 12,
+                      marginTop: 18,
                       minHeight: 48,
                       minWidth: 220,
                       alignItems: "center",
