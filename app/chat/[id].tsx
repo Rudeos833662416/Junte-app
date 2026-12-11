@@ -36,7 +36,7 @@ import {
   useAudioRecorder,
   useAudioRecorderState,
 } from "expo-audio";
-import { resolveCachedChatAudio, resolveCachedChatMedia, uploadUriToStorage } from "@/lib/media-upload";
+import { chatMediaLocalUri, resolveCachedChatAudio, resolveCachedChatMedia, uploadUriToStorage } from "@/lib/media-upload";
 import { getCachedSignedUrl } from "@/lib/signed-url-cache";
 import { useChatMedia } from "@/hooks/use-chat-media";
 import { ChatMediaViewer } from "@/components/chat-media-viewer";
@@ -103,15 +103,23 @@ type Message = {
 };
 
 async function withSignedAudioUrl(message: Message) {
-  if (!message.audio_path || message.audio_url) return message;
+  if (!message.audio_path) return message;
+  if (message.audio_url && (message.audio_url.startsWith("file:") || message.audio_url.startsWith("/"))) {
+    return message;
+  }
   const localOrSigned = await resolveCachedChatAudio(message.audio_path);
-  return { ...message, audio_url: localOrSigned };
+  if (localOrSigned) return { ...message, audio_url: localOrSigned };
+  return message;
 }
 
 async function withSignedMediaUrl(message: Message) {
-  if (!message.media_path || message.media_url) return message;
+  if (!message.media_path) return message;
+  if (message.media_url && (message.media_url.startsWith("file:") || message.media_url.startsWith("/"))) {
+    return message;
+  }
   const url = await resolveCachedChatMedia(message.media_path);
-  return { ...message, media_url: url };
+  if (url) return { ...message, media_url: url };
+  return message;
 }
 
 function newClientMessageId() {
@@ -131,13 +139,15 @@ function countMessageReactions(reactions?: Record<string, string>) {
 
 async function prefetchChatMedia(rows: Message[]) {
   try {
-    const dir = await ensureCacheDir("chat-media");
-    if (!dir) return;
     for (const row of rows) {
-      const url = row.media_url || row.audio_url;
-      if (!url || !url.startsWith("http")) continue;
-      const name = `${row.id}-${row.media_type || row.kind || "bin"}`.replace(/[^a-zA-Z0-9._-]/g, "_");
-      void downloadIntoCache(url, `${dir}${name}`);
+      if (row.media_path && row.media_url && row.media_url.startsWith("http")) {
+        const local = chatMediaLocalUri("chat-media", row.media_path);
+        if (local) void downloadIntoCache(row.media_url, local);
+      }
+      if (row.audio_path && row.audio_url && row.audio_url.startsWith("http")) {
+        const local = chatMediaLocalUri("chat-audio", row.audio_path);
+        if (local) void downloadIntoCache(row.audio_url, local);
+      }
     }
   } catch {
     /* prefetch best-effort */
@@ -363,7 +373,13 @@ export default function ChatScreen() {
       }
     } catch (error) {
       console.warn("Chat load failed:", error);
-      if (!hasCache) setLoadError("No se pudo actualizar la conversación. Conservamos los mensajes anteriores; inténtalo de nuevo.");
+      const local = getCachedMessagesSync(otherId) as Message[];
+      if (local.length > 0) {
+        setMessages((current) => (current.length > 0 ? current : local));
+        setLoadError("Sin conexión. Mostramos los mensajes guardados en este dispositivo.");
+      } else if (!hasCache) {
+        setLoadError("No se pudo cargar la conversación. Revisa la conexión e inténtalo de nuevo.");
+      }
     } finally {
       setLoading(false);
     }
@@ -371,20 +387,55 @@ export default function ChatScreen() {
 
   loadMessagesRef.current = loadMessages;
 
+  const retryTextMessageRef = useRef<(message: Message) => Promise<void>>(async () => undefined);
+
+  const flushPendingOutboundText = useCallback(async () => {
+    if (!user?.id || !otherId) return;
+    try {
+      await textMutationQueue?.hydrate();
+    } catch {
+      /* ignore */
+    }
+    const local = getCachedMessagesSync(otherId) as Message[];
+    const candidates = local.filter(
+      (m) =>
+        m.sender_id === user.id &&
+        Boolean(m.client_message_id) &&
+        (m.pending || m.mutationStatus === "failed"),
+    );
+    for (const message of candidates) {
+      try {
+        await retryTextMessageRef.current(message);
+      } catch (error) {
+        console.warn("Auto-retry outbound text failed:", error);
+      }
+    }
+  }, [otherId, textMutationQueue, user?.id]);
+
   useEffect(() => {
     if (!user || !otherId) return;
     let wasOffline = false;
+    void import("@/lib/network-state").then(({ getNetworkState }) => {
+      void getNetworkState().then((state) => {
+        if (state === "offline") setIsOffline(true);
+      });
+    });
     return subscribeNetworkState((state) => {
       if (state === "offline") {
         wasOffline = true;
+        setIsOffline(true);
         return;
       }
-      if (state === "online" && wasOffline) {
-        wasOffline = false;
-        void loadMessagesRef.current();
+      if (state === "online") {
+        setIsOffline(false);
+        if (wasOffline) {
+          wasOffline = false;
+          void loadMessagesRef.current();
+          void flushPendingOutboundText();
+        }
       }
     });
-  }, [otherId, user]);
+  }, [flushPendingOutboundText, otherId, user?.id]);
 
   const loadOlderMessages = useCallback(async () => {
     if (!user || !otherId || loadingOlder || !hasMoreMessages || messages.length === 0) return;
@@ -423,7 +474,11 @@ export default function ChatScreen() {
       await hydrateConversation(user.id, otherId);
       const cached = getCachedMessagesSync(otherId) as Message[];
       if (cached.length === 0) return;
-      setMessages((current) => (current.length === 0 ? cached : current));
+      const resolved = await Promise.all(
+        cached.slice(0, 80).map(async (row) => withSignedMediaUrl(await withSignedAudioUrl(row))),
+      );
+      setMessages((current) => (current.length === 0 ? (resolved as Message[]) : current));
+      void prefetchChatMedia(resolved.slice(0, 12) as Message[]);
       setLoading(false);
     })();
     return () => {
@@ -1045,6 +1100,7 @@ export default function ChatScreen() {
       });
     }
   };
+  retryTextMessageRef.current = retryTextMessage;
 
   const sendMessage = async () => {
     const body = draft.trim();

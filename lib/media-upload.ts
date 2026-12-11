@@ -139,12 +139,18 @@ function cachedMediaName(bucket: string, path: string) {
   return `${bucket}:${path}`;
 }
 
-async function resolveCachedPrivateMedia(bucket: "chat-audio" | "chat-media", mediaPath: string, prefix: string) {
-  if (!mediaPath) return null;
+/** Ruta estable en disco (debe coincidir con prefetch del chat). */
+export function chatMediaLocalUri(bucket: "chat-audio" | "chat-media", mediaPath: string) {
   const cacheDir = LegacyFileSystem.cacheDirectory;
-  if (!cacheDir) return null;
+  if (!cacheDir || !mediaPath) return null;
   const safeName = mediaPath.replace(/[^a-zA-Z0-9._-]/g, "_");
-  const localUri = `${cacheDir}${prefix}_${safeName}`;
+  return `${cacheDir}${bucket}_${safeName}`;
+}
+
+async function resolveCachedPrivateMedia(bucket: "chat-audio" | "chat-media", mediaPath: string, _prefix: string) {
+  if (!mediaPath) return null;
+  const localUri = chatMediaLocalUri(bucket, mediaPath);
+  if (!localUri) return null;
   try {
     const info = await LegacyFileSystem.getInfoAsync(localUri);
     if (info.exists && "size" in info && (info.size ?? 0) > 0) return localUri;
@@ -161,7 +167,7 @@ async function resolveCachedPrivateMedia(bucket: "chat-audio" | "chat-media", me
       const result = await LegacyFileSystem.downloadAsync(signedUrl, localUri);
       if (result.status >= 200 && result.status < 300) return result.uri;
     } catch {
-      // Offline or storage unavailable. The caller can show an unavailable state.
+      return null;
     }
     return signedUrl;
   })().finally(() => inFlightDownloads.delete(key));
