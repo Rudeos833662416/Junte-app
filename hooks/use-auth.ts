@@ -1,8 +1,9 @@
 import { mapUser, reuseUserIfUnchanged, type SocialUser } from "@/lib/auth-user";
+import { getNetworkState, mapSupabaseErrorToUserMessage } from "@/lib/network-state";
 import { clearPushTokenForLogout } from "@/lib/push-notifications";
 import { supabase } from "@/lib/supabase";
 import type { Session } from "@supabase/supabase-js";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 export type { SocialUser } from "@/lib/auth-user";
 
@@ -10,11 +11,28 @@ type UseAuthOptions = {
   autoFetch?: boolean;
 };
 
+function isNetworkishAuthFailure(error: unknown): boolean {
+  const mapped = mapSupabaseErrorToUserMessage(error);
+  if (mapped.retryable && /conexión|internet|tardando|servicio/i.test(mapped.message)) return true;
+  const text =
+    error instanceof Error
+      ? error.message
+      : typeof error === "object" && error && "message" in error
+        ? String((error as { message?: unknown }).message ?? "")
+        : String(error ?? "");
+  return /failed to fetch|network request failed|network error|offline|internet|timeout|timed out|enotfound|econn|unreachable/i.test(
+    text,
+  );
+}
+
 export function useAuth(options?: UseAuthOptions) {
   const { autoFetch = true } = options ?? {};
   const [user, setUser] = useState<SocialUser | null>(null);
   const [loading, setLoading] = useState(autoFetch);
   const [error, setError] = useState<Error | null>(null);
+  const [sessionNetworkError, setSessionNetworkError] = useState(false);
+  const userRef = useRef<SocialUser | null>(null);
+  userRef.current = user;
 
   const applySession = useCallback((session: Session | null) => {
     setUser((previous) =>
@@ -29,10 +47,32 @@ export function useAuth(options?: UseAuthOptions) {
       const { data, error: sessionError } = await supabase.auth.getSession();
       if (sessionError) throw sessionError;
       applySession(data.session);
+      setSessionNetworkError(false);
     } catch (cause) {
       const nextError = cause instanceof Error ? cause : new Error("No se pudo comprobar la sesión");
       setError(nextError);
-      setUser(null);
+      if (isNetworkishAuthFailure(cause)) {
+        if (userRef.current) {
+          setSessionNetworkError(true);
+        } else {
+          try {
+            const { data } = await supabase.auth.getSession();
+            if (data.session?.user) {
+              applySession(data.session);
+              setSessionNetworkError(true);
+            } else {
+              setSessionNetworkError(false);
+              setUser(null);
+            }
+          } catch {
+            setSessionNetworkError(false);
+            setUser(null);
+          }
+        }
+      } else {
+        setSessionNetworkError(false);
+        setUser(null);
+      }
     } finally {
       setLoading(false);
     }
@@ -44,10 +84,14 @@ export function useAuth(options?: UseAuthOptions) {
     } catch { /* offline ok */ }
     const { error: signOutError } = await supabase.auth.signOut();
     if (signOutError) {
+      setUser(null);
+      setSessionNetworkError(false);
       setError(signOutError);
       throw signOutError;
     }
     setUser(null);
+    setSessionNetworkError(false);
+    setError(null);
   }, []);
 
   useEffect(() => {
@@ -55,13 +99,22 @@ export function useAuth(options?: UseAuthOptions) {
       setLoading(false);
       return;
     }
-
     void refresh();
-    const { data } = supabase.auth.onAuthStateChange((_event, session) => {
-      applySession(session);
-      setLoading(false);
+    const { data } = supabase.auth.onAuthStateChange((event, session) => {
+      void (async () => {
+        if (!session && event !== "INITIAL_SESSION" && event !== "SIGNED_IN") {
+          const net = await getNetworkState();
+          if (net === "offline" && userRef.current) {
+            setSessionNetworkError(true);
+            setLoading(false);
+            return;
+          }
+        }
+        applySession(session);
+        if (session) setSessionNetworkError(false);
+        setLoading(false);
+      })();
     });
-
     return () => data.subscription.unsubscribe();
   }, [applySession, autoFetch, refresh]);
 
@@ -71,6 +124,7 @@ export function useAuth(options?: UseAuthOptions) {
     user,
     loading,
     error,
+    sessionNetworkError,
     isAuthenticated,
     refresh,
     logout,

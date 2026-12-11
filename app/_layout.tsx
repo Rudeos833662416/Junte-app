@@ -191,7 +191,7 @@ export default function RootLayout() {
 }
 
 function AuthGate() {
-  const { user, loading } = useAuth();
+  const { user, loading, sessionNetworkError } = useAuth();
   const router = useRouter();
   const segments = useSegments();
   const colors = useColors();
@@ -208,13 +208,14 @@ function AuthGate() {
   useEffect(() => {
     if (loading) return;
     if (!user && !isAuthRoute) {
+      if (sessionNetworkError) return;
       router.replace("/login" as never);
       return;
     }
     if (user && firstSegment === "login") {
       router.replace("/(tabs)");
     }
-  }, [firstSegment, isAuthRoute, loading, router, user]);
+  }, [firstSegment, isAuthRoute, loading, router, sessionNetworkError, user]);
 
   useEffect(() => {
     if (!user || Platform.OS === "web") return;
