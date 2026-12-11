@@ -18,6 +18,7 @@ import {
   getDraft,
   hydrateChatStore,
   setCachedInbox,
+  subscribeInbox,
   type CachedConversation,
 } from "@/lib/chat-store";
 import { createRealtimeDeduper, createRealtimeManager } from "@/lib/realtime-manager";
@@ -91,12 +92,13 @@ export default function MessagesInboxScreen({ embedded = false }: { embedded?: b
           } else {
             const existingTime = new Date(existing.lastAt).getTime();
             const incomingTime = new Date(conv.lastAt).getTime();
-            mergedMap.set(
-              conv.otherId,
-              existingTime > incomingTime
-                ? { ...conv, lastBody: existing.lastBody, lastAt: existing.lastAt }
-                : conv,
-            );
+            let next = existingTime > incomingTime
+              ? { ...conv, lastBody: existing.lastBody, lastAt: existing.lastAt }
+              : conv;
+            if (existing.unread === 0 && next.unread > 0 && existingTime >= incomingTime) {
+              next = { ...next, unread: 0 };
+            }
+            mergedMap.set(conv.otherId, next);
           }
         }
 
@@ -134,6 +136,14 @@ export default function MessagesInboxScreen({ embedded = false }: { embedded?: b
     }, [load, userId]),
   );
 
+  // Reactivo a mark-as-read / drafts desde el chat u otras pantallas.
+  useEffect(() => {
+    return subscribeInbox((next) => {
+      setItems(sortByLastAtDesc(next));
+      if (next.length > 0) setLoading(false);
+    });
+  }, []);
+
   useEffect(() => {
     if (!userId) return;
     let active = true;
@@ -161,7 +171,7 @@ export default function MessagesInboxScreen({ embedded = false }: { embedded?: b
           const upserted = upsertInboxConversation(current, message, userId, profile);
           const next = sortByLastAtDesc(upserted);
           setCachedInbox(next);
-          setItems(next);
+          // setItems via subscribeInbox
         })();
       },
       (message) => `message:${message.id}`,
