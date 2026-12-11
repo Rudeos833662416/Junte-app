@@ -18,6 +18,8 @@ import { pruneStoryStaging, removeStagedStoryMedia, stageStoryMedia, StoryMediaE
 import { StoryVideoEditor, type StoryVideoEditorResult } from "@/components/story-video-editor";
 import { setActiveStoryUserId } from "@/lib/push-notifications";
 import { resolveCachedVideoUri } from "@/lib/video-cache";
+import { cachedFileIfValid, downloadIntoCache, ensureCacheDir } from "@/lib/media-cache";
+import { subscribeNetworkState } from "@/lib/network-state";
 import { getCachedStoryGroups, hydrateStoryStore, setCachedStoryGroups, subscribeStoryGroups, type GroupedStoryUser, type StoryItem } from "@/lib/stories-store";
 import { friendlyChatError } from "@/lib/chat-errors";
 import { AVATAR_CACHE_POLICY, avatarSource } from "@/lib/avatar-cache";
@@ -51,6 +53,57 @@ const TEXT_STORY_BACKGROUNDS = ["#FF6B00", "#1E88E5", "#8E24AA", "#00897B", "#D8
 // Estos valores se guardan en la base de datos (text_font_family); no cambiarlos.
 const TEXT_STORY_FONTS = ["System", "serif", "monospace"];
 const resolvedVideoCache = new Map<string, string>();
+
+function storyMediaDiskPath(storyId: number, mediaType: string) {
+  return `story_${storyId}_${mediaType}`;
+}
+
+async function storyMediaLocalFile(story: StoryItem): Promise<string | null> {
+  if (!story.media_url && story.media_type !== "text") return null;
+  if (story.media_url && (story.media_url.startsWith("file:") || story.media_url.startsWith("/"))) return story.media_url;
+  const dir = await ensureCacheDir("story-media/");
+  if (!dir || story.id <= 0) return null;
+  const local = `${dir}${storyMediaDiskPath(story.id, story.media_type)}`;
+  return cachedFileIfValid(local);
+}
+
+async function prefetchStoryMediaToDisk(groups: GroupedStoryUser[]) {
+  try {
+    const dir = await ensureCacheDir("story-media/");
+    if (!dir) return;
+    const candidates = groups
+      .flatMap((g) => g.stories)
+      .filter((s) => s.id > 0 && s.media_url && s.media_url.startsWith("http") && (s.media_type === "image" || s.media_type === "video"))
+      .slice(0, 24);
+    for (const story of candidates) {
+      const local = `${dir}${storyMediaDiskPath(story.id, story.media_type)}`;
+      if (await cachedFileIfValid(local)) continue;
+      void downloadIntoCache(story.media_url!, local);
+    }
+  } catch {
+    /* best-effort */
+  }
+}
+
+async function resolveStoryPlaybackUri(story: StoryItem): Promise<string | null> {
+  if (story.media_type === "text" || !story.media_url) return null;
+  if (story.media_url.startsWith("file:") || story.media_url.startsWith("/")) return story.media_url;
+  const local = await storyMediaLocalFile(story);
+  if (local) return local;
+  if (story.media_type === "video") {
+    try {
+      const resolved = await resolveCachedVideoUri(story.media_url);
+      if (resolved) {
+        resolvedVideoCache.set(story.media_url, resolved);
+        return resolved;
+      }
+    } catch {
+      /* offline */
+    }
+  }
+  return story.media_url;
+}
+
 
 function pad2(value: number) {
   return String(value).padStart(2, "0");
@@ -241,6 +294,8 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
   const [storyReply, setStoryReply] = useState("");
   const [replyToast, setReplyToast] = useState<string | null>(null);
   const [isStoryMediaLoading, setIsStoryMediaLoading] = useState(false);
+  const [viewerMediaUri, setViewerMediaUri] = useState<string | null>(null);
+  const [viewerMediaMissing, setViewerMediaMissing] = useState(false);
   const [videoMuted, setVideoMuted] = useState(false);
   const [viewers, setViewers] = useState<{ viewer_id: string; name: string; avatar_url: string | null; viewed_at: string; emoji?: string | null }[]>([]);
   const [viewerCountByStory, setViewerCountByStory] = useState<Record<number, number>>({});
@@ -327,6 +382,32 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
   const activeStoryId = activeStory?.id ?? null;
   const isActiveVideo = activeStory?.media_type === "video";
   const activeDurationMs = storyDurationMs(activeStory);
+
+  useEffect(() => {
+    if (!activeStory || activeStory.media_type === "text") {
+      setViewerMediaUri(null);
+      setViewerMediaMissing(false);
+      return;
+    }
+    let cancelled = false;
+    setViewerMediaMissing(false);
+    void (async () => {
+      const uri = await resolveStoryPlaybackUri(activeStory);
+      if (cancelled) return;
+      if (uri) {
+        setViewerMediaUri(uri);
+        setViewerMediaMissing(false);
+      } else {
+        setViewerMediaUri(null);
+        setViewerMediaMissing(true);
+        setIsStoryMediaLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeStoryId, activeStory?.media_url, activeStory?.media_type]);
+
 
   const playbackPaused = isHolding || isDragging || isReplyFocused || showViewers || !isAppActive;
   const progressPaused = playbackPaused || isStoryMediaLoading;
@@ -585,7 +666,9 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
 
     try {
       setLoadError(null);
-      if (!hasLoadedStoriesOnce.current) setIsLoading(true);
+      const hasLocalGroups = getCachedStoryGroups().length > 0;
+      if (!hasLoadedStoriesOnce.current && !hasLocalGroups) setIsLoading(true);
+      else setIsLoading(false);
       const { data, error } = await supabase
         .from("stories")
         .select("id, user_id, media_url, media_type, audio_url, audio_name, music_title, caption, visibility, privacy, excluded_user_ids, included_user_ids, created_at, expires_at, text_content, text_background_color, text_font_family, trim_start_sec, trim_end_sec, is_muted")
@@ -681,12 +764,13 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
         if (ready) prefetchedStoryMediaRef.current.add(url);
         return ready;
       }));
+      void prefetchStoryMediaToDisk(groups);
     } catch (err) {
       console.error("Error fetching stories:", err);
       const cachedGroups = getCachedStoryGroups();
       if (cachedGroups.length > 0) setGroupedStories(cachedGroups);
       else setGroupedStories([]);
-      setLoadError(cachedGroups.length > 0 ? "Sin conexión. Mostrando estados guardados." : (err instanceof Error ? err.message : "No se pudieron cargar los estados."));
+      setLoadError(cachedGroups.length > 0 ? "Sin conexión. Mostrando estados guardados." : "No se pudieron cargar los estados. Revisa la conexión.");
     } finally {
       hasLoadedStoriesOnce.current = true;
       setIsLoading(false);
@@ -706,6 +790,21 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
 
   fetchStoriesRef.current = fetchStories;
   scheduleStoriesRefreshRef.current = scheduleStoriesRefresh;
+
+  useEffect(() => {
+    let wasOffline = false;
+    return subscribeNetworkState((state) => {
+      if (state === "offline") {
+        wasOffline = true;
+        return;
+      }
+      if (state === "online" && wasOffline) {
+        wasOffline = false;
+        void fetchStoriesRef.current();
+      }
+    });
+  }, []);
+
   const storyUserId = user?.id;
 
   useEffect(() => {
@@ -1596,17 +1695,22 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
             <Animated.View style={{ flex: 1, backgroundColor: "#000000", opacity: enterOpacity, transform: [{ translateY: dragY }, { translateX: enterTranslateX }, { scale: dragScale }] }}>
               {/* Contenido */}
               <View pointerEvents="none" style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 1, alignItems: "center", justifyContent: "center" }}>
-                {activeStory.media_type === "video" && activeStory.media_url ? (
+                {viewerMediaMissing ? (
+                  <View style={{ flex: 1, alignItems: "center", justifyContent: "center", paddingHorizontal: 28 }}>
+                    <Text style={{ color: "#FFFFFF", fontSize: 16, fontWeight: "700", textAlign: "center" }}>No disponible sin conexión</Text>
+                    <Text style={{ marginTop: 8, color: "#FFFFFF99", fontSize: 13, textAlign: "center" }}>Este estado no estaba guardado en el dispositivo.</Text>
+                  </View>
+                ) : activeStory.media_type === "video" && (viewerMediaUri || activeStory.media_url) ? (
                   <>
-                    <StoryVideo key={`story-video-${activeStory.id}-${replayNonce}`} uri={activeStory.media_url} muted={videoMuted || Boolean(activeStory.is_muted)} paused={playbackPaused} trimStart={activeStory.trim_start_sec ?? 0} trimEnd={activeStory.trim_end_sec} onReady={() => setIsStoryMediaLoading(false)} onTimeUpdate={handleVideoTimeUpdate} />
+                    <StoryVideo key={`story-video-${activeStory.id}-${replayNonce}`} uri={viewerMediaUri || activeStory.media_url || ""} muted={videoMuted || Boolean(activeStory.is_muted)} paused={playbackPaused} trimStart={activeStory.trim_start_sec ?? 0} trimEnd={activeStory.trim_end_sec} onReady={() => setIsStoryMediaLoading(false)} onTimeUpdate={handleVideoTimeUpdate} />
                     {activeStory.text_content ? <View style={{ position: "absolute", left: 24, right: 24, top: "42%", alignItems: "center" }}><Text style={{ color: "#FFFFFF", fontSize: 26, fontWeight: "800", textAlign: "center", textShadowColor: "rgba(0,0,0,0.7)", textShadowOffset: { width: 0, height: 2 }, textShadowRadius: 6 }}>{activeStory.text_content}</Text></View> : null}
                   </>
                 ) : activeStory.media_type === "text" ? (
                   <View style={{ width: "100%", height: "100%", alignItems: "center", justifyContent: "center", paddingHorizontal: 32, backgroundColor: activeStory.text_background_color || colors.primary }}>
                     <Text style={{ color: "#FFFFFF", fontFamily: activeFont, fontSize: storyTextFontSize(activeStory.text_content?.length ?? 0), fontWeight: "800", textAlign: "center" }}>{activeStory.text_content}</Text>
                   </View>
-                ) : activeStory.media_url ? (
-                  <ExpoImage key={`story-image-${activeStory.id}`} source={{ uri: activeStory.media_url }} style={{ width: "100%", height: "100%" }} contentFit="contain" cachePolicy="disk" transition={0} onLoad={() => setIsStoryMediaLoading(false)} onError={() => setIsStoryMediaLoading(false)} />
+                ) : (viewerMediaUri || activeStory.media_url) ? (
+                  <ExpoImage key={`story-image-${activeStory.id}`} source={{ uri: viewerMediaUri || activeStory.media_url }} style={{ width: "100%", height: "100%" }} contentFit="contain" cachePolicy="disk" transition={0} onLoad={() => setIsStoryMediaLoading(false)} onError={() => setIsStoryMediaLoading(false)} />
                 ) : null}
                 {isStoryMediaLoading ? <View style={{ position: "absolute", alignItems: "center", justifyContent: "center" }}><ActivityIndicator color="#FFFFFF" size="large" /></View> : null}
               </View>

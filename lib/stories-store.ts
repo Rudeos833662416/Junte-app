@@ -53,9 +53,13 @@ function schedulePersist() {
 
 export async function hydrateStoryStore(scope: string) {
   const generation = ++hydrationGeneration;
-  activeScope = scope;
-  cachedGroups = [];
-  listeners.forEach((listener) => listener(cachedGroups));
+  if (activeScope !== scope) {
+    activeScope = scope;
+    cachedGroups = [];
+    listeners.forEach((listener) => listener(cachedGroups));
+  } else {
+    activeScope = scope;
+  }
   try {
     const raw = await AsyncStorage.getItem(`junta2:stories-store:v1:${scope}`);
     if (generation !== hydrationGeneration || activeScope !== scope) return;
