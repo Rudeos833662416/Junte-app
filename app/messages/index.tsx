@@ -13,6 +13,7 @@ import { ScreenContainer } from "@/components/screen-container";
 import { useAuth } from "@/hooks/use-auth";
 import { useColors } from "@/hooks/use-colors";
 import { supabase } from "@/lib/supabase";
+import { subscribeNetworkState } from "@/lib/network-state";
 import {
   getCachedInbox,
   getDraft,
@@ -107,9 +108,17 @@ export default function MessagesInboxScreen({ embedded = false }: { embedded?: b
         setItems(next);
       } catch (err) {
         console.warn("Inbox load failed:", err);
-        setLoadError(
-          "No se pudo actualizar tus mensajes. Conservamos las conversaciones anteriores; inténtalo de nuevo.",
-        );
+        const cached = sortByLastAtDesc(getCachedInbox());
+        if (cached.length > 0) {
+          setItems(cached);
+          setLoadError(
+            "Sin conexión o red inestable. Mostramos tus conversaciones guardadas.",
+          );
+        } else {
+          setLoadError(
+            "No se pudo cargar tus mensajes. Revisa la conexión e inténtalo de nuevo.",
+          );
+        }
       } finally {
         setLoading(false);
         setRefreshing(false);
@@ -143,6 +152,22 @@ export default function MessagesInboxScreen({ embedded = false }: { embedded?: b
       if (next.length > 0) setLoading(false);
     });
   }, []);
+
+  // Al recuperar red, sincronizar bandeja sin borrar la caché.
+  useEffect(() => {
+    if (!userId) return;
+    let wasOffline = false;
+    return subscribeNetworkState((state) => {
+      if (state === "offline") {
+        wasOffline = true;
+        return;
+      }
+      if (state === "online" && wasOffline) {
+        wasOffline = false;
+        void load(false);
+      }
+    });
+  }, [load, userId]);
 
   useEffect(() => {
     if (!userId) return;

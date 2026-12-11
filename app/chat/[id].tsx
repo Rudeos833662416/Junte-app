@@ -289,9 +289,6 @@ export default function ChatScreen() {
     [otherId, user],
   );
 
-  const markMessageAsReadRef = useRef(markMessageAsRead);
-  markMessageAsReadRef.current = markMessageAsRead;
-
   const loadMessages = useCallback(async () => {
     if (!user || !otherId) return;
     const cached = getCachedMessagesSync(otherId) as Message[];
@@ -387,7 +384,7 @@ export default function ChatScreen() {
         void loadMessagesRef.current();
       }
     });
-  }, [otherId, user?.id]);
+  }, [otherId, user]);
 
   const loadOlderMessages = useCallback(async () => {
     if (!user || !otherId || loadingOlder || !hasMoreMessages || messages.length === 0) return;
@@ -448,7 +445,7 @@ export default function ChatScreen() {
   );
 
   useEffect(() => {
-    if (!user?.id || !otherId) return;
+    if (!user || !otherId) return;
     const channel = supabase.channel(`direct-messages-${user.id}-${otherId}`);
     let hasSubscribed = false;
     const isCurrentChatRow = (row: Message) =>
@@ -456,21 +453,13 @@ export default function ChatScreen() {
       (row.sender_id === otherId && row.recipient_id === user.id);
     const upsertRow = async (row: Message) => {
       if (!isCurrentChatRow(row)) return;
-      const local = getCachedMessagesSync(otherId).find((m) => m.id === row.id) as Message | undefined;
-      const onlyStatus =
-        Boolean(local) &&
-        local!.body === row.body &&
-        (local!.media_path ?? null) === (row.media_path ?? null) &&
-        (local!.audio_path ?? null) === (row.audio_path ?? null);
-      const hydrated = onlyStatus
-        ? ({ ...local, ...row, media_url: local?.media_url, audio_url: local?.audio_url, pending: false } as Message)
-        : await withSignedMediaUrl(await withSignedAudioUrl(row));
+      const hydrated = await withSignedMediaUrl(await withSignedAudioUrl(row));
       setMessages((current) => {
         const next = mergeCachedMessage(current, { ...hydrated, pending: false });
         setCachedConversation(otherId, next);
         return next as Message[];
       });
-      if (row.sender_id === otherId) void markMessageAsReadRef.current(otherId);
+      if (row.sender_id === otherId) void markMessageAsRead(otherId);
     };
     channel.on("postgres_changes", { event: "INSERT", schema: "public", table: "direct_messages", filter: `recipient_id=eq.${user.id}` }, (payload) => {
       const row = payload.new as Message;
@@ -490,12 +479,11 @@ export default function ChatScreen() {
     return () => {
       void supabase.removeChannel(channel);
     };
-  }, [otherId, user?.id]);
+  }, [markMessageAsRead, otherId, user]);
 
   useEffect(() => {
-    if (!user?.id || !otherId) return;
-    const userId = user.id;
-    const channel = supabase.channel(`typing:${[userId, otherId].sort().join(":")}`, {
+    if (!user || !otherId) return;
+    const channel = supabase.channel(`typing:${[user.id, otherId].sort().join(":")}`, {
       config: { broadcast: { self: false }, presence: { key: user.id } },
     });
     typingChannelRef.current = channel;
@@ -510,7 +498,7 @@ export default function ChatScreen() {
       setIsOtherOnline(Boolean(state[otherId]?.length));
     });
     void channel.subscribe(async (status) => {
-      if (status === "SUBSCRIBED") await channel.track({ userId });
+      if (status === "SUBSCRIBED") await channel.track({ userId: user.id });
     });
     return () => {
       if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
@@ -518,7 +506,7 @@ export default function ChatScreen() {
       typingChannelRef.current = null;
       void supabase.removeChannel(channel);
     };
-  }, [otherId, user?.id]);
+  }, [otherId, user]);
 
   const updateDraft = (value: string) => {
     setDraftState(value);
