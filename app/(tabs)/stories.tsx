@@ -20,6 +20,7 @@ import { setActiveStoryUserId } from "@/lib/push-notifications";
 import { resolveCachedVideoUri } from "@/lib/video-cache";
 import { cachedFileIfValid, downloadIntoCache, ensureCacheDir } from "@/lib/media-cache";
 import { subscribeNetworkState } from "@/lib/network-state";
+import { useAppRefresh } from "@/lib/app-refresh";
 import { getCachedStoryGroups, hydrateStoryStore, setCachedStoryGroups, subscribeStoryGroups, type GroupedStoryUser, type StoryItem } from "@/lib/stories-store";
 import { friendlyChatError } from "@/lib/chat-errors";
 import { AVATAR_CACHE_POLICY, avatarSource } from "@/lib/avatar-cache";
@@ -245,6 +246,7 @@ function SegmentedStoryRing({ stories, avatarUrl, initial, colors, viewedStoryId
 export default function StoriesScreen({ embedded = false, requestedUserId: embeddedUserId, requestedStoryId: embeddedStoryId, onViewerClose, onUnseenCountChange }: { embedded?: boolean; requestedUserId?: string | null; requestedStoryId?: string | null; onViewerClose?: () => void; onUnseenCountChange?: (count: number) => void }) {
   const colors = useColors();
   const { user } = useAuth({ autoFetch: true });
+  const { revision } = useAppRefresh();
   const { userId: routeUserId, storyId: routeStoryId, shareText: routeShareText } = useLocalSearchParams<{ userId?: string; storyId?: string; shareText?: string }>();
   const requestedUserId = embeddedUserId ?? routeUserId;
   const requestedStoryId = embeddedStoryId ?? routeStoryId;
@@ -789,6 +791,12 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
   }, [fetchStories]);
 
   fetchStoriesRef.current = fetchStories;
+
+  useEffect(() => {
+    if (revision === 0) return;
+    void fetchStoriesRef.current();
+  }, [revision]);
+
   scheduleStoriesRefreshRef.current = scheduleStoriesRefresh;
 
   useEffect(() => {

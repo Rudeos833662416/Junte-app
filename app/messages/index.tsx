@@ -13,6 +13,7 @@ import { ScreenContainer } from "@/components/screen-container";
 import { useAuth } from "@/hooks/use-auth";
 import { useColors } from "@/hooks/use-colors";
 import { supabase } from "@/lib/supabase";
+import { useAppRefresh } from "@/lib/app-refresh";
 import { subscribeNetworkState } from "@/lib/network-state";
 import {
   getCachedInbox,
@@ -47,6 +48,7 @@ export default function MessagesInboxScreen({ embedded = false }: { embedded?: b
   const colors = useColors();
   const { user } = useAuth({ autoFetch: true });
   const userId = user?.id;
+  const { revision } = useAppRefresh();
 
   const [items, setItems] = useState<Conversation[]>(() => sortByLastAtDesc(getCachedInbox()));
   const [loading, setLoading] = useState(() => getCachedInbox().length === 0);
@@ -168,6 +170,13 @@ export default function MessagesInboxScreen({ embedded = false }: { embedded?: b
       }
     });
   }, [load, userId]);
+
+  // Sync global (AppRefresh): primer plano o offline→online.
+  useEffect(() => {
+    if (!userId || revision === 0) return;
+    void load(false);
+  }, [load, revision, userId]);
+
 
   useEffect(() => {
     if (!userId) return;
