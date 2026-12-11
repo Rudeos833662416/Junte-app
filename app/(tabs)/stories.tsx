@@ -6,7 +6,7 @@ import { supabase } from "@/lib/supabase";
 import * as ImagePicker from "expo-image-picker";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
-import { ActivityIndicator, Alert, Animated, BackHandler, Easing, Image as RNImage, Modal, Pressable, RefreshControl, ScrollView, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Alert, Animated, AppState, BackHandler, Easing, Keyboard, Modal, PanResponder, Platform, Pressable, RefreshControl, ScrollView, Text, TextInput, useWindowDimensions, View, type PanResponderGestureState } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useKeyboardInset } from "@/hooks/use-keyboard-inset";
 import { Image as ExpoImage } from "expo-image";
@@ -20,7 +20,6 @@ import { setActiveStoryUserId } from "@/lib/push-notifications";
 import { resolveCachedVideoUri } from "@/lib/video-cache";
 import { getCachedStoryGroups, hydrateStoryStore, setCachedStoryGroups, subscribeStoryGroups, type GroupedStoryUser, type StoryItem } from "@/lib/stories-store";
 import { friendlyChatError } from "@/lib/chat-errors";
-import { isDoubleTap } from "@/lib/interaction-gestures";
 import { AVATAR_CACHE_POLICY, avatarSource } from "@/lib/avatar-cache";
 import { StoryPrivacySettingsModal, useStoryPrivacySettings } from "@/components/story-privacy-settings-modal";
 import { storyVisibilityFromPrivacy } from "@/lib/story-privacy-settings";
@@ -30,24 +29,79 @@ import Svg, { Circle } from "react-native-svg";
 type SelectedMedia = {
   uri: string;
   mimeType: string;
-  type: "image" | "video";
+  type: "image";
   name: string;
 };
+
+type ViewerState = {
+  userId: string;
+  storyId: number;
+  /** Orden de reproducción de contactos, fijado al abrir el visor para que un refresco no lo altere. */
+  queue: string[];
+};
+
+type GestureMode = "none" | "vertical" | "horizontal";
 
 const MAX_STORY_VIDEO_BYTES = 45_000_000;
 const MAX_STORY_DURATION_SECONDS = 90;
 const MAX_PREFETCH_IMAGES = 12;
+const STORY_IMAGE_DURATION_MS = 5000;
+const HOLD_TO_PAUSE_MS = 200;
 const TEXT_STORY_BACKGROUNDS = ["#FF6B00", "#1E88E5", "#8E24AA", "#00897B", "#D81B60", "#212121"];
+// Estos valores se guardan en la base de datos (text_font_family); no cambiarlos.
 const TEXT_STORY_FONTS = ["System", "serif", "monospace"];
 const resolvedVideoCache = new Map<string, string>();
 
-function formatStoryAge(createdAt: string) {
-  const seconds = Math.max(0, Math.floor((Date.now() - new Date(createdAt).getTime()) / 1000));
-  if (seconds < 60) return `${Math.max(1, seconds)}s`;
-  const minutes = Math.floor(seconds / 60);
+function pad2(value: number) {
+  return String(value).padStart(2, "0");
+}
+
+/** "Justo ahora", "hace 12 min", "Hoy, 14:32", "Ayer, 22:05", "03/12, 09:10". */
+function formatStoryAge(createdAt: string, now: number = Date.now()) {
+  const created = new Date(createdAt);
+  const createdMs = created.getTime();
+  if (!Number.isFinite(createdMs)) return "";
+  const minutes = Math.floor(Math.max(0, now - createdMs) / 60000);
+  if (minutes < 1) return "Justo ahora";
   if (minutes < 60) return `hace ${minutes} min`;
-  const hours = Math.floor(minutes / 60);
-  return `hace ${hours} h`;
+  const clock = `${pad2(created.getHours())}:${pad2(created.getMinutes())}`;
+  const today = new Date(now);
+  const startOfToday = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
+  if (createdMs >= startOfToday) return `Hoy, ${clock}`;
+  if (createdMs >= startOfToday - 24 * 60 * 60 * 1000) return `Ayer, ${clock}`;
+  return `${pad2(created.getDate())}/${pad2(created.getMonth() + 1)}, ${clock}`;
+}
+
+function resolveStoryFont(name?: string | null) {
+  if (!name || name === "System") return undefined;
+  if (Platform.OS === "ios") {
+    if (name === "serif") return "Georgia";
+    if (name === "monospace") return "Menlo";
+  }
+  return name;
+}
+
+function storyTextFontSize(length: number) {
+  if (length <= 40) return 38;
+  if (length <= 100) return 30;
+  if (length <= 220) return 24;
+  return 20;
+}
+
+function storyDurationMs(story: StoryItem | null) {
+  if (!story) return STORY_IMAGE_DURATION_MS;
+  if (story.media_type === "text") return STORY_IMAGE_DURATION_MS + Math.min(6000, (story.text_content?.length ?? 0) * 60);
+  return STORY_IMAGE_DURATION_MS;
+}
+
+function sortStoriesAscending(stories: StoryItem[]) {
+  return [...stories].sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime());
+}
+
+/** WhatsApp empieza por el primer estado sin ver (o por el primero si ya se vieron todos). */
+function firstUnseenIndex(stories: StoryItem[], viewed: Set<number>) {
+  const index = stories.findIndex((story) => story.id > 0 && !viewed.has(story.id));
+  return index >= 0 ? index : 0;
 }
 
 function StoryVideo({ uri, muted, paused, trimStart = 0, trimEnd, onReady, onTimeUpdate }: { uri: string; muted: boolean; paused: boolean; trimStart?: number; trimEnd?: number | null; onReady: () => void; onTimeUpdate: (currentTime: number, duration: number) => void }) {
@@ -108,84 +162,29 @@ function StoryVideo({ uri, muted, paused, trimStart = 0, trimEnd, onReady, onTim
   return <VideoView player={player} style={{ width: "100%", height: "100%" }} contentFit="contain" nativeControls={false} onFirstFrameRender={onReady} />;
 }
 
-function PreviewVideo({ uri, trimStart, trimEnd, muted, onDuration }: { uri: string; trimStart: number; trimEnd: number; muted: boolean; onDuration: (duration: number) => void }) {
-  const player = useVideoPlayer(uri, (videoPlayer) => {
-    videoPlayer.loop = true;
-    videoPlayer.muted = muted;
-  });
-  useEffect(() => {
-    const sourceSubscription = player.addListener("sourceLoad", ({ duration }) => {
-      if (Number.isFinite(duration) && duration > 0) {
-        onDuration(duration);
-        player.currentTime = Math.min(trimStart, Math.max(0, duration - 0.05));
-      }
-    });
-    const timeSubscription = player.addListener("timeUpdate", ({ currentTime }) => {
-      if (currentTime >= trimEnd) player.currentTime = trimStart;
-    });
-    return () => {
-      sourceSubscription.remove();
-      timeSubscription.remove();
-    };
-  }, [onDuration, player, trimEnd, trimStart]);
-  useEffect(() => {
-    player.muted = muted;
-  }, [muted, player]);
-  useEffect(() => {
-    try { player.play(); } catch { /* La vista previa puede cerrarse durante la inicialización. */ }
-    return () => { try { player.pause(); } catch { /* El reproductor nativo puede haberse liberado. */ } };
-  }, [player]);
-  return <VideoView player={player} style={{ width: "100%", height: "100%" }} contentFit="contain" nativeControls={false} />;
-}
-
-function TrimRangeControl({ duration, range, colors, onChange }: { duration: number; range: { start: number; end: number }; colors: ReturnType<typeof useColors>; onChange: (range: { start: number; end: number }) => void }) {
-  const [trackWidth, setTrackWidth] = useState(1);
-  const safeDuration = Math.max(duration, 1);
-  const selectTime = (locationX: number) => {
-    const time = Math.min(safeDuration, Math.max(0, (locationX / trackWidth) * safeDuration));
-    const startDistance = Math.abs(time - range.start);
-    const endDistance = Math.abs(time - range.end);
-    if (startDistance <= endDistance) onChange({ start: Math.min(time, range.end - 0.1), end: range.end });
-    else onChange({ start: range.start, end: Math.max(time, range.start + 0.1) });
-  };
-  return <View className="mt-3 rounded-2xl px-3 py-3" style={{ backgroundColor: "rgba(28,28,30,0.88)" }}>
-    <View className="mb-2 flex-row items-center justify-between">
-      <Text style={{ color: "#FFFFFF", fontSize: 12, fontWeight: "800" }}>Recortar vídeo</Text>
-      <Text style={{ color: "rgba(255,255,255,0.72)", fontSize: 12 }}>{range.start.toFixed(1)}s — {range.end.toFixed(1)}s</Text>
-    </View>
-    <Pressable accessibilityRole="adjustable" accessibilityLabel="Seleccionar inicio o fin del vídeo" onLayout={(event) => setTrackWidth(Math.max(1, event.nativeEvent.layout.width))} onPress={(event) => selectTime(event.nativeEvent.locationX)} style={{ height: 30, justifyContent: "center" }}>
-      <View style={{ height: 5, borderRadius: 3, backgroundColor: "rgba(255,255,255,0.28)" }} />
-      <View pointerEvents="none" style={{ position: "absolute", left: `${(range.start / safeDuration) * 100}%`, right: `${100 - (range.end / safeDuration) * 100}%`, height: 5, borderRadius: 3, backgroundColor: colors.primary }} />
-    </Pressable>
-    <View className="flex-row justify-between">
-      <Text style={{ color: "rgba(255,255,255,0.65)", fontSize: 11 }}>Inicio</Text>
-      <Text style={{ color: "rgba(255,255,255,0.65)", fontSize: 11 }}>Fin</Text>
-    </View>
-  </View>;
-}
-
-function SegmentedStoryRing({ stories, avatarUrl, colors, viewedStoryIds, empty = false, failed = false, uploading = false }: { stories: StoryItem[]; avatarUrl: string | null; colors: ReturnType<typeof useColors>; viewedStoryIds: Set<number>; empty?: boolean; failed?: boolean; uploading?: boolean }) {
-  const size = 68;
-  const strokeWidth = 2.75;
+function SegmentedStoryRing({ stories, avatarUrl, initial, colors, viewedStoryIds, empty = false, failed = false, uploading = false, size = 60 }: { stories: StoryItem[]; avatarUrl: string | null; initial: string; colors: ReturnType<typeof useColors>; viewedStoryIds: Set<number>; empty?: boolean; failed?: boolean; uploading?: boolean; size?: number }) {
+  const strokeWidth = 2.5;
   const radius = (size - strokeWidth) / 2;
   const circumference = 2 * Math.PI * radius;
+  const avatarSize = size - 10;
   const realStories = stories.filter((story) => story.id > 0);
   const count = Math.max(realStories.length, 1);
-  const gap = count > 1 ? 8 : 0;
+  const gap = count > 1 ? Math.min(8, (360 / count) * 0.4) : 0;
   const segment = 360 / count - gap;
   const ringColor = failed ? colors.error : colors.primary;
+  const showSolidRing = realStories.length === 0 && (failed || uploading);
+  const showSegments = realStories.length > 0 && !empty;
   return (
     <View style={{ width: size, height: size, alignItems: "center", justifyContent: "center" }}>
       <Svg width={size} height={size} style={{ position: "absolute" }}>
-        {empty || realStories.length === 0 ? (
-          <Circle cx={size / 2} cy={size / 2} r={radius} fill="transparent" stroke={failed ? colors.error : "#9CA3AF"} strokeWidth={strokeWidth} strokeDasharray={empty ? "6 5" : `${circumference * 0.92} ${circumference}`} strokeLinecap="round" transform={`rotate(-90 ${size / 2} ${size / 2})`} />
-        ) : (
-          realStories.map((story, index) => (
-            <Circle key={story.id} cx={size / 2} cy={size / 2} r={radius} fill="transparent" stroke={viewedStoryIds.has(story.id) ? "#9CA3AF" : ringColor} strokeWidth={strokeWidth} strokeDasharray={`${(segment / 360) * circumference} ${circumference}`} strokeLinecap="round" transform={`rotate(${index * (360 / count) - 90 + gap / 2} ${size / 2} ${size / 2})`} />
-          ))
-        )}
+        {showSolidRing ? (
+          <Circle cx={size / 2} cy={size / 2} r={radius} fill="transparent" stroke={ringColor} strokeWidth={strokeWidth} />
+        ) : null}
+        {showSegments ? realStories.map((story, index) => (
+          <Circle key={story.id} cx={size / 2} cy={size / 2} r={radius} fill="transparent" stroke={viewedStoryIds.has(story.id) ? "#9CA3AF" : ringColor} strokeWidth={strokeWidth} strokeDasharray={`${(segment / 360) * circumference} ${circumference}`} strokeLinecap={count > 1 ? "round" : "butt"} transform={`rotate(${index * (360 / count) - 90 + gap / 2} ${size / 2} ${size / 2})`} />
+        )) : null}
       </Svg>
-      {avatarUrl ? <ExpoImage source={avatarSource(avatarUrl)} style={{ width: 56, height: 56, borderRadius: 28 }} contentFit="cover" cachePolicy={AVATAR_CACHE_POLICY} /> : <View style={{ width: 56, height: 56, borderRadius: 28, alignItems: "center", justifyContent: "center", backgroundColor: colors.primary }}><Text style={{ color: "#FFFFFF", fontSize: 20, fontWeight: "800" }}>?</Text></View>}
+      {avatarUrl ? <ExpoImage source={avatarSource(avatarUrl)} style={{ width: avatarSize, height: avatarSize, borderRadius: avatarSize / 2 }} contentFit="cover" cachePolicy={AVATAR_CACHE_POLICY} /> : <View style={{ width: avatarSize, height: avatarSize, borderRadius: avatarSize / 2, alignItems: "center", justifyContent: "center", backgroundColor: colors.primary }}><Text style={{ color: "#FFFFFF", fontSize: 18, fontWeight: "800" }}>{initial}</Text></View>}
     </View>
   );
 }
@@ -200,6 +199,7 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { keyboardHeight, isKeyboardVisible } = useKeyboardInset();
+  const { width: screenWidth, height: screenHeight } = useWindowDimensions();
 
   const [groupedStories, setGroupedStories] = useState<GroupedStoryUser[]>(() => getCachedStoryGroups());
   const [isLoading, setIsLoading] = useState(() => getCachedStoryGroups().length === 0);
@@ -214,23 +214,6 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
   const activeUpload = userUploadJobs.find((job) => job.status === "queued" || job.status === "uploading");
   const failedUpload = userUploadJobs.find((job) => job.status === "failed");
   const isUploading = Boolean(activeUpload);
-  const uploadMessage = activeUpload
-    ? `${activeUpload.status === "queued" ? "En cola" : "Subiendo"}… ${Math.round(activeUpload.progress * 100)}%`
-    : null;
-
-  useEffect(() => {
-    const failedJobIds = new Set(userUploadJobs.filter((job) => job.status === "failed").map((job) => job.id));
-    if (failedJobIds.size === 0) return;
-    const failedStoryIds = new Set<number>();
-    optimisticJobIdsRef.current.forEach((jobId, storyId) => {
-      if (failedJobIds.has(jobId)) failedStoryIds.add(storyId);
-    });
-    if (failedStoryIds.size === 0) return;
-    setOptimisticStories((previous) => previous.filter((story) => !failedStoryIds.has(story.id)));
-    setGroupedStories((previous) => previous
-      .map((group) => group.isSelf ? { ...group, stories: group.stories.filter((story) => !failedStoryIds.has(story.id)) } : group)
-      .filter((group) => !group.isSelf || group.stories.length > 0));
-  }, [userUploadJobs]);
 
   const [selectedMedia, setSelectedMedia] = useState<SelectedMedia | null>(null);
   const [videoEditor, setVideoEditor] = useState<{
@@ -239,10 +222,9 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
     fileSizeBytes: number;
     autoTrimBanner: boolean;
   } | null>(null);
-  const [videoDuration, setVideoDuration] = useState(1);
-  const [trimRange, setTrimRange] = useState({ start: 0, end: 1 });
   const [optimisticStories, setOptimisticStories] = useState<StoryItem[]>([]);
   const [selfAvatarUrl, setSelfAvatarUrl] = useState<string | null>(null);
+  const [showComposeSheet, setShowComposeSheet] = useState(false);
   const [showTextCreator, setShowTextCreator] = useState(false);
   const [textDraft, setTextDraft] = useState("");
   const [textBackgroundColor, setTextBackgroundColor] = useState(TEXT_STORY_BACKGROUNDS[0]);
@@ -253,44 +235,192 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
   const privacySettings = storyPrivacy.settings;
   const [reactionByStory, setReactionByStory] = useState<Record<number, string | null>>({});
   const [viewedStoryIds, setViewedStoryIds] = useState<Set<number>>(new Set());
+  const viewedStoryIdsRef = useRef(viewedStoryIds);
+  viewedStoryIdsRef.current = viewedStoryIds;
+  const viewedHydratedRef = useRef(false);
   const [storyReply, setStoryReply] = useState("");
+  const [replyToast, setReplyToast] = useState<string | null>(null);
   const [isStoryMediaLoading, setIsStoryMediaLoading] = useState(false);
-  const [previewMuted, setPreviewMuted] = useState(false);
   const [videoMuted, setVideoMuted] = useState(false);
   const [viewers, setViewers] = useState<{ viewer_id: string; name: string; avatar_url: string | null; viewed_at: string; emoji?: string | null }[]>([]);
   const [viewerCountByStory, setViewerCountByStory] = useState<Record<number, number>>({});
   const [showViewers, setShowViewers] = useState(false);
   const [flyingEmojis, setFlyingEmojis] = useState<{ id: number; emoji: string; translateY: Animated.Value; opacity: Animated.Value }[]>([]);
+  const [nowTick, setNowTick] = useState(() => Date.now());
+  const [isAppActive, setIsAppActive] = useState(AppState.currentState !== "background" && AppState.currentState !== "inactive");
+
+  // Visor
+  const [viewer, setViewer] = useState<ViewerState | null>(null);
+  const [replayNonce, setReplayNonce] = useState(0);
+  const [isHolding, setIsHolding] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
+  const [isReplyFocused, setIsReplyFocused] = useState(false);
+
   const fetchStoriesRef = useRef<() => Promise<void>>(async () => undefined);
   const scheduleStoriesRefreshRef = useRef<() => void>(() => undefined);
-
-  const [activeGroupIndex, setActiveGroupIndex] = useState<number | null>(null);
-  const [activeStoryIndex, setActiveStoryIndex] = useState(0);
-  const [isPaused, setIsPaused] = useState(false);
-  const [progressTimer, setProgressTimer] = useState(0);
-  const [isChromeHidden, setIsChromeHidden] = useState(false);
-  const touchStartRef = useRef<{ x: number; y: number; at: number } | null>(null);
-  const lastTapAtRef = useRef<number | null>(null);
-  const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const profileTransition = useRef(new Animated.Value(0)).current;
-  const storyProgressAnimation = useRef(new Animated.Value(0)).current;
-  const viewerSheetTouchStartY = useRef<number | null>(null);
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fetchInFlightRef = useRef(false);
+  const lastFetchAtRef = useRef(0);
   const storiesRequestIdRef = useRef(0);
   const prefetchedStoryMediaRef = useRef(new Set<string>());
   const requestedUserConsumedRef = useRef<string | null>(null);
   const sharedPostConsumedRef = useRef<string | null>(null);
   const videoAdvancedStoryRef = useRef<number | null>(null);
+  const lastStoryIndexRef = useRef(0);
+  const replyInputRef = useRef<TextInput | null>(null);
+  const replyToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Animaciones del visor
+  const progress = useRef(new Animated.Value(0)).current;
+  const progressRef = useRef(0);
+  const dragY = useRef(new Animated.Value(0)).current;
+  const enterAnim = useRef(new Animated.Value(1)).current;
+  const enterDirRef = useRef(0);
+  const chromeOpacity = useRef(new Animated.Value(1)).current;
+  const viewerSheetTouchStartY = useRef<number | null>(null);
+  const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const gestureModeRef = useRef<GestureMode>("none");
+  const heldRef = useRef(false);
+
+  // ───────────────────────── Datos derivados ─────────────────────────
+  const displayGroups = useMemo(() => {
+    const groups: GroupedStoryUser[] = [];
+    const selfReal = groupedStories.find((group) => group.isSelf);
+    const mergedSelf = [
+      ...optimisticStories.filter((optimistic) => !(selfReal?.stories ?? []).some((story) => story.id === optimistic.id)),
+      ...(selfReal?.stories ?? []),
+    ].filter((story) => story.id < 0 || new Date(story.expires_at).getTime() > nowTick);
+    if (user && mergedSelf.length > 0) {
+      groups.push({
+        userId: user.id,
+        userName: "Mi estado",
+        avatarUrl: selfReal?.avatarUrl ?? selfAvatarUrl ?? null,
+        isSelf: true,
+        stories: sortStoriesAscending(mergedSelf),
+        latestCreatedAt: mergedSelf.reduce((latest, story) => (story.created_at > latest ? story.created_at : latest), mergedSelf[0].created_at),
+      });
+    }
+    for (const group of groupedStories) {
+      if (group.isSelf || group.userId === user?.id) continue;
+      const stories = sortStoriesAscending(group.stories.filter((story) => new Date(story.expires_at).getTime() > nowTick));
+      if (stories.length === 0) continue;
+      groups.push({ ...group, stories });
+    }
+    return groups;
+  }, [groupedStories, nowTick, optimisticStories, selfAvatarUrl, user]);
+
+  const selfGroup = useMemo(() => displayGroups.find((group) => group.isSelf) ?? null, [displayGroups]);
+  const friendGroups = useMemo(() => displayGroups.filter((group) => !group.isSelf), [displayGroups]);
+  const recentFriendGroups = useMemo(
+    () => friendGroups.filter((group) => group.stories.some((story) => !viewedStoryIds.has(story.id))).sort((a, b) => (a.latestCreatedAt < b.latestCreatedAt ? 1 : -1)),
+    [friendGroups, viewedStoryIds],
+  );
+  const viewedFriendGroups = useMemo(
+    () => friendGroups.filter((group) => group.stories.every((story) => viewedStoryIds.has(story.id))).sort((a, b) => (a.latestCreatedAt < b.latestCreatedAt ? 1 : -1)),
+    [friendGroups, viewedStoryIds],
+  );
+
+  const activeGroup = viewer ? displayGroups.find((group) => group.userId === viewer.userId) ?? null : null;
+  const rawStoryIndex = viewer && activeGroup ? activeGroup.stories.findIndex((story) => story.id === viewer.storyId) : -1;
+  const activeStoryIndex = activeGroup ? (rawStoryIndex >= 0 ? rawStoryIndex : Math.max(0, Math.min(lastStoryIndexRef.current, activeGroup.stories.length - 1))) : 0;
+  const activeStory = activeGroup ? activeGroup.stories[activeStoryIndex] ?? null : null;
+  const activeStoryId = activeStory?.id ?? null;
+  const isActiveVideo = activeStory?.media_type === "video";
+  const activeDurationMs = storyDurationMs(activeStory);
+
+  const playbackPaused = isHolding || isDragging || isReplyFocused || showViewers || !isAppActive;
+  const progressPaused = playbackPaused || isStoryMediaLoading;
+
+  useEffect(() => {
+    lastStoryIndexRef.current = activeStoryIndex;
+  }, [activeStoryIndex]);
+
+  // Si el estado visible desaparece (borrado/expirado/refresco), el visor continúa en el más cercano.
+  useEffect(() => {
+    if (!viewer) return;
+    if (!activeGroup || activeGroup.stories.length === 0) {
+      closeStoryViewer();
+      return;
+    }
+    if (activeStory && activeStory.id !== viewer.storyId) {
+      setViewer((current) => (current ? { ...current, storyId: activeStory.id } : current));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeGroup, activeStory, viewer]);
+
+  // ───────────────────────── Cierre / navegación del visor ─────────────────────────
   const closeStoryViewer = useCallback(() => {
-    setActiveGroupIndex(null);
-    setActiveStoryIndex(0);
-    setProgressTimer(0);
-    setIsPaused(false);
-    setIsChromeHidden(false);
+    setViewer(null);
+    setIsHolding(false);
+    setIsDragging(false);
+    setIsReplyFocused(false);
+    setShowViewers(false);
+    setStoryReply("");
+    Keyboard.dismiss();
     onViewerClose?.();
   }, [onViewerClose]);
 
+  const playGroupEnter = useCallback((direction: number) => {
+    enterDirRef.current = direction;
+    enterAnim.setValue(0);
+    Animated.timing(enterAnim, { toValue: 1, duration: 200, easing: Easing.out(Easing.quad), useNativeDriver: true }).start();
+  }, [enterAnim]);
+
+  const openViewer = useCallback((group: GroupedStoryUser, options?: { storyId?: number; preferUnseen?: boolean }) => {
+    const stories = group.stories;
+    if (stories.length === 0) return;
+    let startIndex = 0;
+    if (options?.storyId !== undefined) {
+      const found = stories.findIndex((story) => story.id === options.storyId);
+      startIndex = found >= 0 ? found : 0;
+    } else if (options?.preferUnseen !== false && !group.isSelf) {
+      startIndex = firstUnseenIndex(stories, viewedStoryIdsRef.current);
+    }
+    const queue = group.isSelf ? [group.userId] : [...recentFriendGroups, ...viewedFriendGroups].map((candidate) => candidate.userId);
+    dragY.setValue(0);
+    enterAnim.setValue(1);
+    lastStoryIndexRef.current = startIndex;
+    setReplayNonce(0);
+    setViewer({ userId: group.userId, storyId: stories[startIndex].id, queue: queue.includes(group.userId) ? queue : [group.userId, ...queue] });
+  }, [dragY, enterAnim, recentFriendGroups, viewedFriendGroups]);
+
+  const moveToGroup = useCallback((direction: 1 | -1, options?: { lastStory?: boolean }) => {
+    if (!viewer) return false;
+    const currentIndex = viewer.queue.indexOf(viewer.userId);
+    for (let i = currentIndex + direction; i >= 0 && i < viewer.queue.length; i += direction) {
+      const group = displayGroups.find((candidate) => candidate.userId === viewer.queue[i]);
+      if (!group || group.stories.length === 0) continue;
+      const index = options?.lastStory ? group.stories.length - 1 : firstUnseenIndex(group.stories, viewedStoryIdsRef.current);
+      playGroupEnter(direction);
+      setStoryReply("");
+      setViewer({ ...viewer, userId: group.userId, storyId: group.stories[index].id });
+      return true;
+    }
+    return false;
+  }, [displayGroups, playGroupEnter, viewer]);
+
+  const nextStory = useCallback(() => {
+    if (!viewer || !activeGroup) return;
+    if (activeStoryIndex < activeGroup.stories.length - 1) {
+      setViewer({ ...viewer, storyId: activeGroup.stories[activeStoryIndex + 1].id });
+      return;
+    }
+    if (!moveToGroup(1)) closeStoryViewer();
+  }, [activeGroup, activeStoryIndex, closeStoryViewer, moveToGroup, viewer]);
+
+  const previousStory = useCallback(() => {
+    if (!viewer || !activeGroup) return;
+    if (activeStoryIndex > 0) {
+      setViewer({ ...viewer, storyId: activeGroup.stories[activeStoryIndex - 1].id });
+      return;
+    }
+    if (!moveToGroup(-1, { lastStory: true })) setReplayNonce((value) => value + 1);
+  }, [activeGroup, activeStoryIndex, moveToGroup, viewer]);
+
+  const advanceRef = useRef(nextStory);
+  advanceRef.current = nextStory;
+
+  // ───────────────────────── Deep links y arranque ─────────────────────────
   useEffect(() => {
     if (!shareText || sharedPostConsumedRef.current === shareText) return;
     sharedPostConsumedRef.current = shareText;
@@ -303,9 +433,9 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
   }, [shareText]);
 
   useEffect(() => {
-    setActiveStoryUserId(activeGroupIndex === null ? null : groupedStories[activeGroupIndex]?.userId ?? null);
+    setActiveStoryUserId(viewer ? viewer.userId : null);
     return () => setActiveStoryUserId(null);
-  }, [activeGroupIndex, groupedStories]);
+  }, [viewer]);
 
   useEffect(() => subscribeStoryGroups((groups) => setGroupedStories(groups)), []);
 
@@ -316,14 +446,15 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
   useEffect(() => {
     const requestKey = `${requestedUserId ?? ""}:${requestedStoryId ?? ""}`;
     if ((!requestedUserId && !requestedStoryId) || requestedUserConsumedRef.current === requestKey) return;
-    const requestedIndex = groupedStories.findIndex((group) => requestedUserId ? group.userId === requestedUserId : group.stories.some((story) => String(story.id) === requestedStoryId));
-    if (requestedIndex < 0) return;
-    const requestedStoryIndex = requestedStoryId ? groupedStories[requestedIndex].stories.findIndex((story) => String(story.id) === requestedStoryId) : -1;
+    const group = displayGroups.find((candidate) => requestedUserId ? candidate.userId === requestedUserId : candidate.stories.some((story) => String(story.id) === requestedStoryId));
+    if (!group) return;
+    const requestedStory = requestedStoryId ? group.stories.find((story) => String(story.id) === requestedStoryId) : undefined;
     requestedUserConsumedRef.current = requestKey;
-    setActiveGroupIndex(requestedIndex);
-    setActiveStoryIndex(Math.max(0, requestedStoryIndex));
-    setProgressTimer(0);
-  }, [groupedStories, requestedStoryId, requestedUserId]);
+    openViewer(group, { storyId: requestedStory?.id });
+    // Consumir el deep link: no debe quedar en la URL para reabrir el mismo Estado
+    // después de Realtime, AppState o una navegación.
+    if (!embedded) router.replace("/(tabs)/stories");
+  }, [displayGroups, embedded, openViewer, requestedStoryId, requestedUserId, router]);
 
   useEffect(() => {
     if (!requestedUserId && !requestedStoryId) requestedUserConsumedRef.current = null;
@@ -344,8 +475,12 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
         if (data?.avatar_url) setSelfAvatarUrl(data.avatar_url);
       });
   }, [user?.id]);
+
+  // Estados vistos: caché local aislada por usuario + servidor. No se persiste nada hasta hidratar
+  // para no sobrescribir el historial guardado con un conjunto vacío.
   useEffect(() => {
     if (!user?.id) return;
+    viewedHydratedRef.current = false;
     const key = `stories-viewed:${user.id}`;
     let cancelled = false;
     void Promise.all([
@@ -353,64 +488,90 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
       supabase.from("story_views").select("story_id").eq("viewer_id", user.id).limit(1000),
     ]).then(([stored, result]) => {
       if (cancelled) return;
-      const localIds = stored ? JSON.parse(stored) as number[] : [];
+      let localIds: number[] = [];
+      try { localIds = stored ? JSON.parse(stored) as number[] : []; } catch { localIds = []; }
       const serverIds = result.data?.map((row) => row.story_id) ?? [];
-      const ids = [...new Set([...localIds, ...serverIds])];
-      setViewedStoryIds(new Set(ids));
-      void AsyncStorage.setItem(key, JSON.stringify(ids));
+      setViewedStoryIds((current) => new Set([...localIds, ...serverIds, ...current]));
+      viewedHydratedRef.current = true;
     }).catch(() => {
-      // La vista puede continuar con el caché vacío si el almacenamiento no está disponible.
+      if (!cancelled) viewedHydratedRef.current = true;
     });
     return () => { cancelled = true; };
   }, [user?.id]);
 
   useEffect(() => {
+    if (!user?.id || !viewedHydratedRef.current) return;
+    const key = `stories-viewed:${user.id}`;
+    const timer = setTimeout(() => {
+      void AsyncStorage.setItem(key, JSON.stringify([...viewedStoryIds].slice(-1000))).catch(() => undefined);
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [user?.id, viewedStoryIds]);
+
+  useEffect(() => {
     const onBack = () => {
       if (showViewers) { closeViewers(); return true; }
-      if (activeGroupIndex !== null) { closeStoryViewer(); return true; }
+      if (viewer) { closeStoryViewer(); return true; }
+      if (showComposeSheet) { setShowComposeSheet(false); return true; }
       if (selectedMedia) { setSelectedMedia(null); return true; }
       if (showTextCreator) { setShowTextCreator(false); return true; }
       return false;
     };
     const subscription = BackHandler.addEventListener("hardwareBackPress", onBack);
     return () => subscription.remove();
-  }, [activeGroupIndex, closeStoryViewer, selectedMedia, showTextCreator, showViewers]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [closeStoryViewer, selectedMedia, showComposeSheet, showTextCreator, showViewers, viewer]);
 
   useFocusEffect(
     useCallback(() => {
       return () => {
         // Tabs se congelan fuera de foco; cerrar el visor evita que un refresh
         // Realtime/AppState lo vuelva a presentar al regresar a la app.
-        setActiveGroupIndex(null);
-        setActiveStoryIndex(0);
-        setProgressTimer(0);
-        setIsPaused(false);
+        setViewer(null);
+        setIsHolding(false);
+        setIsDragging(false);
+        setIsReplyFocused(false);
         setShowViewers(false);
-        setIsChromeHidden(false);
       };
     }, []),
   );
 
-  // Optimización: el filtrado O(n) por render se reemplaza por una lista memoizada.
-  const friendGroups = useMemo(() => groupedStories.filter((group) => !group.isSelf && group.userId !== user?.id), [groupedStories, user?.id]);
-  const recentFriendGroups = useMemo(() => friendGroups.filter((group) => group.stories.some((story) => !viewedStoryIds.has(story.id))), [friendGroups, viewedStoryIds]);
-  const viewedFriendGroups = useMemo(() => friendGroups.filter((group) => group.stories.every((story) => viewedStoryIds.has(story.id))), [friendGroups, viewedStoryIds]);
+  // Reloj ligero para refrescar "hace X min" y ocultar estados expirados (solo con el visor cerrado).
+  useEffect(() => {
+    if (viewer) return;
+    setNowTick(Date.now());
+    const interval = setInterval(() => setNowTick(Date.now()), 30_000);
+    return () => clearInterval(interval);
+  }, [viewer]);
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", (state) => {
+      const active = state === "active";
+      setIsAppActive(active);
+      if (active && Date.now() - lastFetchAtRef.current > 20_000) scheduleStoriesRefreshRef.current();
+    });
+    return () => subscription.remove();
+  }, []);
 
   useEffect(() => {
     onUnseenCountChange?.(recentFriendGroups.length);
   }, [onUnseenCountChange, recentFriendGroups.length, viewedStoryIds]);
 
+  useEffect(() => {
+    const failedJobIds = new Set(userUploadJobs.filter((job) => job.status === "failed").map((job) => job.id));
+    if (failedJobIds.size === 0) return;
+    const failedStoryIds = new Set<number>();
+    optimisticJobIdsRef.current.forEach((jobId, storyId) => {
+      if (failedJobIds.has(jobId)) failedStoryIds.add(storyId);
+    });
+    if (failedStoryIds.size === 0) return;
+    setOptimisticStories((previous) => previous.filter((story) => !failedStoryIds.has(story.id)));
+    setGroupedStories((previous) => previous
+      .map((group) => group.isSelf ? { ...group, stories: group.stories.filter((story) => !failedStoryIds.has(story.id)) } : group)
+      .filter((group) => !group.isSelf || group.stories.length > 0));
+  }, [userUploadJobs]);
 
-  // Optimización: la edad relativa se calcula una vez por historia (en la carga)
-  // en lugar de recalcular Date.now() en cada render/tick del visor.
-  const storyAgeById = useMemo(() => {
-    const map = new Map<number, string>();
-    for (const group of groupedStories) {
-      for (const story of group.stories) map.set(story.id, formatStoryAge(story.created_at));
-    }
-    return map;
-  }, [groupedStories]);
-
+  // ───────────────────────── Carga de datos ─────────────────────────
   const fetchStories = useCallback(async () => {
     if (fetchInFlightRef.current) return;
     fetchInFlightRef.current = true;
@@ -512,6 +673,7 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
       setOptimisticStories((previous) => previous.length === pendingOptimistic.length && previous.every((item, index) => item.id === pendingOptimistic[index]?.id) ? previous : pendingOptimistic);
       setCachedStoryGroups(groups);
       setGroupedStories(groups);
+      lastFetchAtRef.current = Date.now();
       const urlsToPrefetch = [...new Set(groups.flatMap((group) => group.stories.filter((story) => story.media_type === "image").map((story) => story.media_url).filter((url): url is string => Boolean(url))))].slice(0, MAX_PREFETCH_IMAGES);
       const imageUrlsToPrefetch = urlsToPrefetch.filter((url) => !prefetchedStoryMediaRef.current.has(url));
       void Promise.all(imageUrlsToPrefetch.map(async (url) => {
@@ -519,32 +681,18 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
         if (ready) prefetchedStoryMediaRef.current.add(url);
         return ready;
       }));
-      const requestKey = `${requestedUserId ?? ""}:${requestedStoryId ?? ""}`;
-      if ((requestedUserId || requestedStoryId) && requestedUserConsumedRef.current !== requestKey) {
-        const requestedIndex = groups.findIndex((group) => requestedUserId ? group.userId === requestedUserId : group.stories.some((story) => String(story.id) === requestedStoryId));
-        if (requestedIndex >= 0) {
-          const requestedStoryIndex = requestedStoryId ? groups[requestedIndex].stories.findIndex((story) => String(story.id) === requestedStoryId) : -1;
-          requestedUserConsumedRef.current = requestKey;
-          setActiveGroupIndex(requestedIndex);
-          setActiveStoryIndex(Math.max(0, requestedStoryIndex));
-          setProgressTimer(0);
-          // Consumir el deep link: no debe quedar en la URL para reabrir el
-          // mismo Estado después de Realtime, AppState o una navegación.
-          if (!embedded) router.replace("/(tabs)/stories");
-        }
-      }
     } catch (err) {
       console.error("Error fetching stories:", err);
       const cachedGroups = getCachedStoryGroups();
       if (cachedGroups.length > 0) setGroupedStories(cachedGroups);
       else setGroupedStories([]);
-      setLoadError(cachedGroups.length > 0 ? "Sin conexión. Mostrando historias guardadas." : (err instanceof Error ? err.message : "No se pudieron cargar los estados."));
+      setLoadError(cachedGroups.length > 0 ? "Sin conexión. Mostrando estados guardados." : (err instanceof Error ? err.message : "No se pudieron cargar los estados."));
     } finally {
       hasLoadedStoriesOnce.current = true;
       setIsLoading(false);
       fetchInFlightRef.current = false;
     }
-  }, [embedded, optimisticStories, requestedStoryId, requestedUserId, router, selfAvatarUrl, user]);
+  }, [optimisticStories, selfAvatarUrl, user]);
 
   const handleRefresh = useCallback(async () => { setIsRefreshing(true); try { await fetchStories(); } finally { setIsRefreshing(false); } }, [fetchStories]);
 
@@ -563,11 +711,11 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
   useEffect(() => {
     void fetchStoriesRef.current();
     if (!storyUserId) return;
+    // Solo `stories`: las reacciones se leen al abrir "Visto por" y los perfiles se
+    // actualizan al volver a la app o con pull-to-refresh (evita recargas por cada cambio ajeno).
     const channel = supabase
       .channel(`tragos-sociales-stories-${storyUserId}`)
       .on("postgres_changes", { event: "*", schema: "public", table: "stories" }, () => scheduleStoriesRefreshRef.current())
-      .on("postgres_changes", { event: "*", schema: "public", table: "story_reactions" }, () => scheduleStoriesRefreshRef.current())
-      .on("postgres_changes", { event: "*", schema: "public", table: "profiles" }, () => scheduleStoriesRefreshRef.current())
       .subscribe();
     return () => {
       void supabase.removeChannel(channel);
@@ -577,6 +725,10 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
   useEffect(() => () => {
     if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
     refreshTimerRef.current = null;
+    if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
+    holdTimerRef.current = null;
+    if (replyToastTimerRef.current) clearTimeout(replyToastTimerRef.current);
+    replyToastTimerRef.current = null;
   }, []);
 
   useEffect(() => {
@@ -585,6 +737,7 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
     void pruneStoryStaging({ keep: jobsRef.current.map((job) => job.uri) });
   }, []);
 
+  // ───────────────────────── Composición ─────────────────────────
   // Copia el archivo elegido a un directorio propio de la app ANTES de encolarlo y comprueba que
   // existe y se puede leer. El selector deja los archivos en cache/ImagePicker/…, que el sistema
   // puede vaciar; si el envío se reintenta después, la decodificación fallaba con
@@ -645,14 +798,6 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
     }
   };
 
-  const openStoryPicker = () => {
-    void openCameraForStory();
-  };
-
-  const openStoryComposeMenu = () => {
-    void pickMedia();
-  };
-
   const pickMedia = async () => {
     try {
       const result = await ImagePicker.launchImageLibraryAsync({
@@ -664,14 +809,12 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
 
       if (!result.canceled && result.assets[0]) {
         const asset = result.assets[0];
-        const type = asset.type === "video" ? "video" : "image";
-        const uri = await stageStoryMediaOrAlert(asset.uri, type, type === "video" ? MAX_STORY_VIDEO_BYTES * 3 : undefined);
+        const isVideo = asset.type === "video";
+        const uri = await stageStoryMediaOrAlert(asset.uri, isVideo ? "video" : "image", isVideo ? MAX_STORY_VIDEO_BYTES * 3 : undefined);
         if (!uri) return;
-        const durationMs = asset.duration ?? undefined;
-        const fileSize = asset.fileSize ?? undefined;
-        if (type === "video") {
-          const durationMsSafe = durationMs ?? 90_000;
-          const autoTrim = durationMsSafe > MAX_STORY_DURATION_SECONDS * 1000;
+        if (isVideo) {
+          const durationMsSafe = asset.duration ?? 90_000;
+          const fileSize = asset.fileSize ?? undefined;
           if (fileSize !== undefined && fileSize > MAX_STORY_VIDEO_BYTES * 3) {
             Alert.alert("Vídeo demasiado pesado", "El archivo supera el límite práctico del servidor. Elige un clip más ligero.");
             return;
@@ -680,20 +823,32 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
             uri,
             durationMs: durationMsSafe,
             fileSizeBytes: fileSize ?? 0,
-            autoTrimBanner: autoTrim,
+            autoTrimBanner: durationMsSafe > MAX_STORY_DURATION_SECONDS * 1000,
           });
           return;
         }
         const filename = uri.split("/").pop() ?? `story_${Date.now()}.jpg`;
-        const mimeType = "image/jpeg";
-        setSelectedMedia({ uri, mimeType, type, name: filename });
-        setPreviewMuted(false);
-        setVideoDuration(1);
-        setTrimRange({ start: 0, end: 1 });
+        setSelectedMedia({ uri, mimeType: "image/jpeg", type: "image", name: filename });
       }
     } catch {
       Alert.alert("Error", "No se pudo seleccionar el archivo multimedia.");
     }
+  };
+
+  // En iOS no se puede presentar el selector/otro Modal mientras el anterior aún se descarta.
+  const runAfterModalCloses = (action: () => void) => {
+    setTimeout(action, Platform.OS === "ios" ? 420 : 60);
+  };
+
+  const openComposeSheet = () => setShowComposeSheet(true);
+
+  const chooseComposeOption = (option: "camera" | "gallery" | "text") => {
+    setShowComposeSheet(false);
+    runAfterModalCloses(() => {
+      if (option === "camera") void openCameraForStory();
+      else if (option === "gallery") void pickMedia();
+      else setShowTextCreator(true);
+    });
   };
 
   const publishFromVideoEditor = async (result: StoryVideoEditorResult) => {
@@ -771,15 +926,10 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
       expires_at: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
       user_name: "Mi estado",
       isOptimistic: true,
-      trim_start_sec: media.type === "video" ? trimRange.start : 0,
-      trim_end_sec: media.type === "video" ? trimRange.end : null,
+      trim_start_sec: 0,
+      trim_end_sec: null,
     };
     setOptimisticStories((previous) => [tempStory, ...previous]);
-    setGroupedStories((previous) => {
-      const selfIndex = previous.findIndex((group) => group.isSelf);
-      if (selfIndex < 0) return [{ userId: user.id, userName: "Mi estado", avatarUrl: selfAvatarUrl, isSelf: true, stories: [tempStory], latestCreatedAt: tempStory.created_at }, ...previous];
-      return previous.map((group, index) => index === selfIndex && !group.stories.some((story) => story.id === tempStory.id) ? { ...group, stories: [tempStory, ...group.stories] } : group);
-    });
     setSelectedMedia(null);
     setCaption("");
     try {
@@ -792,15 +942,12 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
         privacy: mode,
         excludedUserIds: privacySettings.excludedUserIds,
         includedUserIds: privacySettings.includedUserIds,
-        trimStart: media.type === "video" ? trimRange.start : 0,
-        trimEnd: media.type === "video" ? trimRange.end : null,
+        trimStart: 0,
+        trimEnd: null,
       });
       optimisticJobIdsRef.current.set(tempStory.id, job.id);
     } catch {
       setOptimisticStories((previous) => previous.filter((item) => item.id !== tempStory.id));
-      setGroupedStories((previous) => previous
-        .map((group) => group.isSelf ? { ...group, stories: group.stories.filter((story) => story.id !== tempStory.id) } : group)
-        .filter((group) => !group.isSelf || group.stories.length > 0));
       Alert.alert("No se pudo publicar", "No se pudo publicar el Estado. Inténtalo nuevamente.");
     }
   };
@@ -836,20 +983,16 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
     }
   };
 
+  // ───────────────────────── Vistas, reacciones y respuestas ─────────────────────────
   const recordStoryView = useCallback(async (storyId: number) => {
-    if (!user) return;
-    const key = `stories-viewed:${user.id}`;
-    setViewedStoryIds((current) => {
-      const next = new Set(current).add(storyId);
-      void AsyncStorage.setItem(key, JSON.stringify([...next]));
-      return next;
-    });
+    if (!user || storyId <= 0) return;
+    setViewedStoryIds((current) => (current.has(storyId) ? current : new Set(current).add(storyId)));
     const { error } = await supabase.from("story_views").insert({ story_id: storyId, viewer_id: user.id });
     if (error && error.code !== "23505") console.warn("Story view unavailable:", error.message);
   }, [user]);
 
   const loadReaction = useCallback(async (storyId: number) => {
-    if (!user) return;
+    if (!user || storyId <= 0) return;
     const { data, error } = await supabase
       .from("story_reactions")
       .select("emoji")
@@ -864,21 +1007,25 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
   }, [user]);
 
   const animateQuickReaction = (emoji: string) => {
-    const id = Date.now();
+    const id = Date.now() + Math.random();
     const translateY = new Animated.Value(0);
     const opacity = new Animated.Value(1);
     setFlyingEmojis((current) => [...current, { id, emoji, translateY, opacity }]);
     Animated.parallel([
-      Animated.timing(translateY, { toValue: -110, duration: 850, easing: Easing.out(Easing.quad), useNativeDriver: true }),
-      Animated.timing(opacity, { toValue: 0, duration: 850, easing: Easing.in(Easing.quad), useNativeDriver: true }),
+      Animated.timing(translateY, { toValue: -140, duration: 900, easing: Easing.out(Easing.quad), useNativeDriver: true }),
+      Animated.timing(opacity, { toValue: 0, duration: 900, easing: Easing.in(Easing.quad), useNativeDriver: true }),
     ]).start(() => setFlyingEmojis((current) => current.filter((item) => item.id !== id)));
   };
 
   const toggleReaction = async (storyId: number, emoji: string) => {
-    if (!user || activeGroup?.isSelf) return;
+    if (!user || activeGroup?.isSelf || storyId <= 0) return;
     const current = reactionByStory[storyId] ?? null;
     const next = current === emoji ? null : emoji;
     setReactionByStory((previous) => ({ ...previous, [storyId]: next }));
+    if (next) {
+      animateQuickReaction(next);
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined);
+    }
     const result = next
       ? await supabase.from("story_reactions").upsert(
           { story_id: storyId, user_id: user.id, emoji: next },
@@ -897,10 +1044,17 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
   const isDuplicateStoryActivityError = (err: { code?: string; message?: string } | null | undefined) =>
     Boolean(err && (err.code === "23505" || err.message?.includes("activities_reaction_story_unique")));
 
+  const showReplyToast = (message: string) => {
+    setReplyToast(message);
+    if (replyToastTimerRef.current) clearTimeout(replyToastTimerRef.current);
+    replyToastTimerRef.current = setTimeout(() => setReplyToast(null), 1600);
+  };
+
   const sendQuickReaction = async (emoji: string) => {
-    if (!user || !activeGroup || activeGroup.isSelf) return;
+    if (!user || !activeGroup || activeGroup.isSelf || !activeStory || activeStory.id <= 0) return;
     animateQuickReaction(emoji);
-    const { error } = await supabase.from("direct_messages").insert({ sender_id: user.id, recipient_id: activeGroup.userId, body: emoji, story_id: activeStory?.id ?? null, kind: "story_quick_reaction" });
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined);
+    const { error } = await supabase.from("direct_messages").insert({ sender_id: user.id, recipient_id: activeGroup.userId, body: emoji, story_id: activeStory.id, kind: "story_quick_reaction" });
     if (error && !isDuplicateStoryActivityError(error)) {
       Alert.alert("No se pudo enviar la reacción", friendlyChatError(error));
     }
@@ -908,25 +1062,28 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
 
   const sendStoryReply = async () => {
     const body = storyReply.trim();
-    if (!user || !activeGroup || activeGroup.isSelf || !body) return;
-    const { error } = await supabase.from("direct_messages").insert({ sender_id: user.id, recipient_id: activeGroup.userId, body, story_id: activeStory?.id ?? null, kind: "story_reply" });
+    if (!user || !activeGroup || activeGroup.isSelf || !body || !activeStory || activeStory.id <= 0) return;
+    const { error } = await supabase.from("direct_messages").insert({ sender_id: user.id, recipient_id: activeGroup.userId, body, story_id: activeStory.id, kind: "story_reply" });
     if (error && !isDuplicateStoryActivityError(error)) {
       Alert.alert("No se pudo enviar la respuesta", friendlyChatError(error));
       return;
     }
     setStoryReply("");
+    Keyboard.dismiss();
+    showReplyToast("Respuesta enviada");
   };
 
   const loadViewerCount = useCallback(async (storyId: number) => {
+    if (storyId <= 0) return;
     const { count, error } = await supabase.from("story_views").select("story_id", { count: "exact", head: true }).eq("story_id", storyId);
     if (!error) setViewerCountByStory((current) => ({ ...current, [storyId]: count ?? 0 }));
   }, []);
 
   const closeViewers = () => {
     setShowViewers(false);
-    setIsPaused(false);
   };
 
+  // Solo la cabecera de la hoja cierra con deslizamiento: así la lista puede desplazarse sin cerrarse.
   const handleViewerSheetTouchStart = (event: { nativeEvent: { pageY: number } }) => {
     viewerSheetTouchStartY.current = event.nativeEvent.pageY;
   };
@@ -935,7 +1092,7 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
     const startY = viewerSheetTouchStartY.current;
     viewerSheetTouchStartY.current = null;
     if (startY === null) return;
-    if (event.nativeEvent.pageY - startY > 50) closeViewers();
+    if (event.nativeEvent.pageY - startY > 40) closeViewers();
   };
 
   const stopEventPropagation = (event: { stopPropagation?: () => void }) => {
@@ -943,6 +1100,7 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
   };
 
   const loadViewers = async (storyId: number) => {
+    if (storyId <= 0) return;
     const { data, error } = await supabase
       .from("story_views")
       .select("viewer_id, viewed_at")
@@ -974,7 +1132,6 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
       avatar_url: profileMap.get(row.viewer_id)?.avatar_url ?? null,
       emoji: reactionMap.get(row.viewer_id) ?? null,
     })));
-    setIsPaused(true);
     setShowViewers(true);
   };
 
@@ -988,7 +1145,12 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
           try {
             const { error } = await supabase.from("stories").delete().eq("id", storyId);
             if (error) throw error;
-            closeStoryViewer();
+            const remaining = activeGroup?.stories.filter((story) => story.id !== storyId) ?? [];
+            setGroupedStories((previous) => previous
+              .map((group) => group.isSelf ? { ...group, stories: group.stories.filter((story) => story.id !== storyId) } : group)
+              .filter((group) => !group.isSelf || group.stories.length > 0));
+            if (remaining.length === 0 || !viewer) closeStoryViewer();
+            else setViewer({ ...viewer, storyId: remaining[Math.min(activeStoryIndex, remaining.length - 1)].id });
             await fetchStories();
           } catch (err) {
             Alert.alert("Error", err instanceof Error ? err.message : "No se pudo eliminar.");
@@ -998,321 +1160,358 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
     ]);
   };
 
-  const activeGroup = activeGroupIndex !== null ? groupedStories[activeGroupIndex] : null;
-  const activeStory = activeGroup ? activeGroup.stories[activeStoryIndex] : null;
-  const advanceActiveStory = useCallback(() => {
-    if (activeGroupIndex === null) return;
-    if (activeStoryIndex < (activeGroup?.stories.length ?? 0) - 1) {
-      setActiveStoryIndex((index) => index + 1);
-      setProgressTimer(0);
-      return;
-    }
-    if (activeGroup?.isSelf) {
-      closeStoryViewer();
-      return;
-    }
-    for (let i = activeGroupIndex + 1; i < groupedStories.length; i += 1) {
-      const group = groupedStories[i];
-      if (group.isSelf) continue;
-      const firstUnseen = group.stories.findIndex((story) => !viewedStoryIds.has(story.id));
-      if (firstUnseen >= 0) {
-        setActiveGroupIndex(i);
-        setActiveStoryIndex(firstUnseen);
-        setProgressTimer(0);
-        return;
-      }
-    }
-    closeStoryViewer();
-  }, [activeGroup?.isSelf, activeGroup?.stories.length, activeGroupIndex, activeStoryIndex, closeStoryViewer, groupedStories, viewedStoryIds]);
-
-  // Viewer timer logic: Animated evita renders de React a 10 Hz.
+  // ───────────────────────── Progreso y reproducción ─────────────────────────
   useEffect(() => {
-    storyProgressAnimation.stopAnimation();
-    storyProgressAnimation.setValue(0);
-    if (activeGroupIndex === null || isPaused || showViewers || isStoryMediaLoading || activeStory?.media_type === "video") return;
-    const animation = Animated.timing(storyProgressAnimation, { toValue: 1, duration: 5000, easing: Easing.linear, useNativeDriver: false });
+    const id = progress.addListener(({ value }) => { progressRef.current = value; });
+    return () => progress.removeListener(id);
+  }, [progress]);
+
+  // Reinicia la barra al cambiar de estado (o al repetirlo). Se declara antes que el efecto que la anima.
+  useEffect(() => {
+    progress.stopAnimation();
+    progress.setValue(0);
+    progressRef.current = 0;
+    videoAdvancedStoryRef.current = null;
+  }, [activeStoryId, progress, replayNonce]);
+
+  // Imágenes y texto: la barra avanza por tiempo y, al pausar (mantener pulsado, teclado, hoja de vistas,
+  // app en segundo plano, carga), CONSERVA el progreso y continúa desde ahí. Los vídeos la mueven por su reloj.
+  useEffect(() => {
+    if (activeStoryId === null || isActiveVideo || progressPaused) {
+      progress.stopAnimation();
+      return;
+    }
+    const remaining = Math.max(0, 1 - progressRef.current) * activeDurationMs;
+    const animation = Animated.timing(progress, { toValue: 1, duration: remaining, easing: Easing.linear, useNativeDriver: false });
     animation.start(({ finished }) => {
-      if (finished && !isPaused && !showViewers) {
-        setProgressTimer(0);
-        advanceActiveStory();
-      }
+      if (finished) advanceRef.current();
     });
     return () => animation.stop();
-  }, [activeGroupIndex, activeStory?.id, activeStory?.media_type, advanceActiveStory, isPaused, isStoryMediaLoading, showViewers, storyProgressAnimation]);
+  }, [activeDurationMs, activeStoryId, isActiveVideo, progress, progressPaused, replayNonce]);
 
+  // Carga del contenido del estado visible, vista, reacción y contador.
   useEffect(() => {
-    const storyId = activeStory?.id;
-    if (!storyId) return;
-    setShowViewers(false);
+    if (activeStoryId === null || !activeStory) return;
     const isCachedVideo = activeStory.media_type === "video" && Boolean(activeStory.media_url && resolvedVideoCache.has(activeStory.media_url));
     setIsStoryMediaLoading(
       (activeStory.media_type === "video" && !isCachedVideo)
-      || (activeStory.media_type === "image" && Boolean(activeStory.media_url))
+      || (activeStory.media_type === "image" && Boolean(activeStory.media_url)),
     );
     setVideoMuted(false);
-    videoAdvancedStoryRef.current = null;
-    let cancelled = false;
-    const loadingFallback = activeStory.media_type === "video"
-      ? setTimeout(() => setIsStoryMediaLoading(false), 12000)
-      : null;
-    if (activeStory.media_type === "image") {
-      if (activeStory.media_url) void RNImage.prefetch(activeStory.media_url).finally(() => { if (!cancelled) setIsStoryMediaLoading(false); });
-    } else if (activeStory.media_type === "text") {
-      setIsStoryMediaLoading(false);
-    }
-    void loadReaction(storyId);
+    setStoryReply("");
+    const loadingFallback = activeStory.media_type === "text"
+      ? null
+      : setTimeout(() => setIsStoryMediaLoading(false), activeStory.media_type === "video" ? 12000 : 8000);
+    if (activeStory.media_type === "text") setIsStoryMediaLoading(false);
     if (activeGroup && !activeGroup.isSelf) {
-      setViewedStoryIds((current) => new Set(current).add(storyId));
-      void recordStoryView(storyId);
+      void loadReaction(activeStoryId);
+      void recordStoryView(activeStoryId);
     }
-    if (activeGroup?.isSelf) void loadViewerCount(storyId);
+    if (activeGroup?.isSelf) void loadViewerCount(activeStoryId);
     return () => {
-      cancelled = true;
       if (loadingFallback) clearTimeout(loadingFallback);
     };
     // El ciclo de carga pertenece a una historia concreta; Realtime puede reemplazar
     // activeStory por otro objeto con el mismo id sin cambiar el contenido visible.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeStory?.id]);
+  }, [activeStoryId]);
+
+  // Precarga del siguiente estado para que el avance sea instantáneo.
+  useEffect(() => {
+    if (!viewer || !activeGroup) return;
+    const upcoming = activeGroup.stories[activeStoryIndex + 1] ?? displayGroups.find((group) => group.userId === viewer.queue[viewer.queue.indexOf(viewer.userId) + 1])?.stories[0];
+    if (!upcoming?.media_url || upcoming.id <= 0) return;
+    const url = upcoming.media_url;
+    if (upcoming.media_type === "image") {
+      if (prefetchedStoryMediaRef.current.has(url)) return;
+      void ExpoImage.prefetch(url, "memory-disk").then((ready) => { if (ready) prefetchedStoryMediaRef.current.add(url); }).catch(() => undefined);
+    } else if (upcoming.media_type === "video" && !resolvedVideoCache.has(url)) {
+      void resolveCachedVideoUri(url).then((resolved) => { resolvedVideoCache.set(url, resolved); }).catch(() => undefined);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeStoryId]);
 
   const handleVideoTimeUpdate = useCallback((currentTime: number, duration: number) => {
     if (!activeStory || activeStory.media_type !== "video" || !duration || !Number.isFinite(duration) || isStoryMediaLoading) return;
     const trimStart = Math.max(0, activeStory.trim_start_sec ?? 0);
     const trimEnd = Math.min(duration, activeStory.trim_end_sec ?? duration);
     const visibleDuration = Math.max(trimEnd - trimStart, 0.1);
-    setProgressTimer(Math.min(1, Math.max(0, (currentTime - trimStart) / visibleDuration)));
+    progress.setValue(Math.min(1, Math.max(0, (currentTime - trimStart) / visibleDuration)));
     if (currentTime >= trimEnd - 0.15 && videoAdvancedStoryRef.current !== activeStory.id) {
       videoAdvancedStoryRef.current = activeStory.id;
-      advanceActiveStory();
+      advanceRef.current();
     }
-  }, [activeStory, advanceActiveStory, isStoryMediaLoading]);
-
-  const handleViewerTouchStart = (event: { nativeEvent: { pageX: number; pageY: number } }) => {
-    setIsPaused(true);
-    touchStartRef.current = { x: event.nativeEvent.pageX, y: event.nativeEvent.pageY, at: Date.now() };
-    if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
-    longPressTimerRef.current = setTimeout(() => setIsChromeHidden(true), 320);
-  };
-
-  const handleViewerTouchEnd = (event?: { nativeEvent: { pageX: number; pageY: number } }) => {
-    const start = touchStartRef.current;
-    const dy = start && event ? event.nativeEvent.pageY - start.y : 0;
-    if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
-    longPressTimerRef.current = null;
-    setIsPaused(false);
-    setIsChromeHidden(false);
-    touchStartRef.current = null;
-    if (dy < -80) onSwipeUp();
-  };
-
-  const onSwipeUp = () => {
-    if (activeGroup?.isSelf && activeStory) void loadViewers(activeStory.id);
-  };
-
-  const handleStoryTap = () => {
-    const now = Date.now();
-    const doubleTap = isDoubleTap(lastTapAtRef.current, now);
-    lastTapAtRef.current = doubleTap ? null : now;
-    if (!doubleTap || !activeStory || activeGroup?.isSelf) return false;
-    animateQuickReaction("❤️");
-    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => undefined);
-    void toggleReaction(activeStory.id, "❤️");
-    return true;
-  };
+  }, [activeStory, isStoryMediaLoading, progress]);
 
   useEffect(() => {
-    return () => {
-      if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
-      longPressTimerRef.current = null;
-    };
-  }, []);
+    Animated.timing(chromeOpacity, { toValue: isHolding ? 0 : 1, duration: 140, useNativeDriver: true }).start();
+  }, [chromeOpacity, isHolding]);
 
   useEffect(() => {
-    const storyId = activeStory?.id;
-    if (!storyId || !user || !activeGroup?.isSelf) return;
+    const storyId = activeStoryId;
+    if (!storyId || storyId <= 0 || !user || !activeGroup?.isSelf) return;
     const channel = supabase.channel(`story-view-count-${user.id}-${storyId}`)
       .on("postgres_changes", { event: "INSERT", schema: "public", table: "story_views", filter: `story_id=eq.${storyId}` }, () => void loadViewerCount(storyId))
       .subscribe();
     return () => { void supabase.removeChannel(channel); };
-  }, [activeGroup?.isSelf, activeStory?.id, loadViewerCount, user]);
+  }, [activeGroup?.isSelf, activeStoryId, loadViewerCount, user]);
 
-  const openGroupViewer = (group: GroupedStoryUser, preferUnseen = true) => {
-    const realIndex = groupedStories.findIndex((candidate) => candidate.userId === group.userId);
-    if (realIndex < 0) return;
-    const startIndex = preferUnseen ? group.stories.findIndex((story) => !viewedStoryIds.has(story.id)) : 0;
-    setActiveGroupIndex(realIndex);
-    setActiveStoryIndex(startIndex >= 0 ? startIndex : 0);
-    setProgressTimer(0);
+  // ───────────────────────── Gestos del visor (estilo WhatsApp) ─────────────────────────
+  // Toque izquierdo/derecho = anterior/siguiente · mantener = pausa y oculta la interfaz ·
+  // deslizar abajo = cerrar · deslizar arriba = ver quién lo vio (mío) o responder (ajeno) ·
+  // deslizar a los lados = cambiar de contacto.
+  const clearHoldTimer = () => {
+    if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
+    holdTimerRef.current = null;
   };
 
-  const renderRingChip = (
-    group: GroupedStoryUser,
-    label: string,
-    onPress: () => void,
-    onLongPress?: () => void,
-    options?: { empty?: boolean; failed?: boolean; uploading?: boolean; muted?: boolean },
-  ) => (
-    <Pressable
-      key={`ring-${group.userId}-${label}`}
-      onPress={onPress}
-      onLongPress={onLongPress}
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      style={{ width: 78, alignItems: "center", gap: 6, opacity: options?.muted ? 0.55 : 1 }}
-    >
-      <View style={{ position: "relative" }}>
-        <SegmentedStoryRing
-          stories={group.stories}
-          avatarUrl={group.avatarUrl}
-          colors={colors}
-          viewedStoryIds={viewedStoryIds}
-          empty={options?.empty}
-          failed={options?.failed}
-          uploading={options?.uploading}
-        />
-        {group.isSelf ? (
+  const gestureHandlers = {
+    grant: () => {
+      clearHoldTimer();
+      heldRef.current = false;
+      gestureModeRef.current = "none";
+      holdTimerRef.current = setTimeout(() => {
+        heldRef.current = true;
+        setIsHolding(true);
+      }, HOLD_TO_PAUSE_MS);
+    },
+    move: (g: PanResponderGestureState) => {
+      if (gestureModeRef.current === "none" && (Math.abs(g.dx) > 12 || Math.abs(g.dy) > 12)) {
+        gestureModeRef.current = Math.abs(g.dy) > Math.abs(g.dx) ? "vertical" : "horizontal";
+        if (!heldRef.current) clearHoldTimer();
+        if (gestureModeRef.current === "vertical") setIsDragging(true);
+      }
+      if (gestureModeRef.current === "vertical" && g.dy > 0) dragY.setValue(g.dy);
+    },
+    release: (g: PanResponderGestureState) => {
+      clearHoldTimer();
+      const mode = gestureModeRef.current;
+      const wasHeld = heldRef.current;
+      gestureModeRef.current = "none";
+      heldRef.current = false;
+      setIsHolding(false);
+      if (mode === "vertical") {
+        setIsDragging(false);
+        if (g.dy > 110 || (g.vy > 1 && g.dy > 40)) {
+          Animated.timing(dragY, { toValue: screenHeight, duration: 180, easing: Easing.out(Easing.quad), useNativeDriver: true }).start(() => {
+            closeStoryViewer();
+            dragY.setValue(0);
+          });
+          return;
+        }
+        Animated.spring(dragY, { toValue: 0, useNativeDriver: true, bounciness: 0 }).start();
+        if (g.dy < -70 || (g.vy < -0.8 && g.dy < -40)) {
+          if (activeGroup?.isSelf && activeStory) void loadViewers(activeStory.id);
+          else if (activeGroup && !activeGroup.isSelf) replyInputRef.current?.focus();
+        }
+        return;
+      }
+      if (mode === "horizontal") {
+        if (g.dx < -60 || (g.vx < -0.5 && g.dx < -30)) moveToGroup(1);
+        else if (g.dx > 60 || (g.vx > 0.5 && g.dx > 30)) moveToGroup(-1);
+        return;
+      }
+      if (wasHeld) return;
+      if (isKeyboardVisible) {
+        Keyboard.dismiss();
+        return;
+      }
+      if (g.x0 < screenWidth * 0.3) previousStory();
+      else nextStory();
+    },
+    terminate: () => {
+      clearHoldTimer();
+      gestureModeRef.current = "none";
+      heldRef.current = false;
+      setIsHolding(false);
+      setIsDragging(false);
+      Animated.spring(dragY, { toValue: 0, useNativeDriver: true, bounciness: 0 }).start();
+    },
+  };
+  const gestureRef = useRef(gestureHandlers);
+  gestureRef.current = gestureHandlers;
+
+  const panResponder = useRef(PanResponder.create({
+    onStartShouldSetPanResponder: () => true,
+    onMoveShouldSetPanResponder: () => true,
+    onPanResponderTerminationRequest: () => false,
+    onPanResponderGrant: () => gestureRef.current.grant(),
+    onPanResponderMove: (_event, gestureState) => gestureRef.current.move(gestureState),
+    onPanResponderRelease: (_event, gestureState) => gestureRef.current.release(gestureState),
+    onPanResponderTerminate: () => gestureRef.current.terminate(),
+  })).current;
+
+  // ───────────────────────── Lista (estilo pestaña Estados de WhatsApp) ─────────────────────────
+  const handleSelfRowPress = () => {
+    if (failedUpload) {
+      const buttons: { text: string; style?: "cancel" | "destructive"; onPress?: () => void }[] = [
+        { text: "Descartar", style: "destructive", onPress: () => void remove(failedUpload.id) },
+        { text: "Cancelar", style: "cancel" },
+      ];
+      if (failedUpload.retryable !== false) {
+        buttons.unshift({ text: "Reintentar", onPress: () => void retry(failedUpload.id) });
+      }
+      Alert.alert("No se pudo publicar", failedUpload.error || "Inténtalo de nuevo.", buttons);
+      return;
+    }
+    if (selfGroup && selfGroup.stories.some((story) => story.id > 0)) {
+      openViewer(selfGroup, { preferUnseen: false });
+      return;
+    }
+    openComposeSheet();
+  };
+
+  const renderSelfRow = () => {
+    const hasRealStories = Boolean(selfGroup?.stories.some((story) => story.id > 0));
+    const latest = selfGroup?.stories[selfGroup.stories.length - 1];
+    const ringGroup: GroupedStoryUser = selfGroup ?? { userId: user?.id ?? "self", userName: "Mi estado", avatarUrl: selfAvatarUrl, isSelf: true, stories: [], latestCreatedAt: new Date().toISOString() };
+    const subtitle = failedUpload
+      ? "No se pudo publicar · Toca para reintentar"
+      : activeUpload
+        ? `${activeUpload.status === "queued" ? "En cola" : "Subiendo"}… ${Math.round(activeUpload.progress * 100)}%`
+        : hasRealStories && latest
+          ? formatStoryAge(latest.created_at, nowTick)
+          : "Toca para añadir una actualización";
+    return (
+      <Pressable
+        onPress={handleSelfRowPress}
+        onLongPress={openComposeSheet}
+        accessibilityRole="button"
+        accessibilityLabel="Mi estado"
+        style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: 14, paddingVertical: 10, opacity: pressed ? 0.7 : 1 })}
+      >
+        <View style={{ position: "relative" }}>
+          <SegmentedStoryRing
+            stories={ringGroup.stories}
+            avatarUrl={ringGroup.avatarUrl ?? selfAvatarUrl}
+            initial={(user?.name?.[0] ?? "Y").toUpperCase()}
+            colors={colors}
+            viewedStoryIds={viewedStoryIds}
+            empty={!hasRealStories && !activeUpload && !failedUpload}
+            failed={Boolean(failedUpload)}
+            uploading={Boolean(activeUpload)}
+          />
           <Pressable
-            onPress={() => {
-              if (options?.failed) return;
-              openStoryComposeMenu();
+            onPress={(event) => {
+              stopEventPropagation(event);
+              if (failedUpload) { handleSelfRowPress(); return; }
+              openComposeSheet();
             }}
             accessibilityRole="button"
             accessibilityLabel="Añadir estado"
-            hitSlop={12}
-            style={{ position: "absolute", right: -2, bottom: -2, width: 26, height: 26, borderRadius: 13, backgroundColor: options?.failed ? colors.error : colors.primary, alignItems: "center", justifyContent: "center", borderWidth: 2, borderColor: colors.background, zIndex: 5 }}
+            hitSlop={10}
+            style={{ position: "absolute", right: -2, bottom: -2, width: 24, height: 24, borderRadius: 12, backgroundColor: failedUpload ? colors.error : colors.primary, alignItems: "center", justifyContent: "center", borderWidth: 2, borderColor: colors.background }}
           >
-            <IconSymbol name={options?.failed ? "xmark" : "plus"} size={12} color="#FFFFFF" />
+            <IconSymbol name={failedUpload ? "xmark" : "plus"} size={12} color="#FFFFFF" />
           </Pressable>
-        ) : null}
-      </View>
-      <Text numberOfLines={1} style={{ maxWidth: 78, textAlign: "center", fontSize: 11, fontWeight: "700", color: options?.muted ? colors.muted : colors.foreground }}>
-        {label}
-      </Text>
-    </Pressable>
+        </View>
+        <View style={{ flex: 1 }}>
+          <Text numberOfLines={1} style={{ fontSize: 16, fontWeight: "700", color: colors.foreground }}>Mi estado</Text>
+          <Text numberOfLines={1} style={{ marginTop: 2, fontSize: 13, color: failedUpload ? colors.error : colors.muted }}>{subtitle}</Text>
+          {activeUpload ? (
+            <View style={{ marginTop: 6, height: 3, borderRadius: 2, overflow: "hidden", backgroundColor: `${colors.border}99` }}>
+              <View style={{ height: "100%", width: `${Math.round(Math.min(1, Math.max(0.03, activeUpload.progress)) * 100)}%`, backgroundColor: colors.primary }} />
+            </View>
+          ) : null}
+        </View>
+      </Pressable>
+    );
+  };
+
+  const renderFriendRow = (group: GroupedStoryUser, viewedSection: boolean) => {
+    const latest = group.stories[group.stories.length - 1];
+    return (
+      <Pressable
+        key={`status-${group.userId}`}
+        onPress={() => openViewer(group, { preferUnseen: true })}
+        accessibilityRole="button"
+        accessibilityLabel={`Ver estados de ${group.userName}`}
+        style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: 14, paddingVertical: 10, opacity: pressed ? 0.7 : 1 })}
+      >
+        <SegmentedStoryRing stories={group.stories} avatarUrl={group.avatarUrl} initial={(group.userName[0] ?? "?").toUpperCase()} colors={colors} viewedStoryIds={viewedStoryIds} />
+        <View style={{ flex: 1, borderBottomWidth: 0.5, borderBottomColor: `${colors.border}88`, paddingBottom: 12, marginBottom: -12 }}>
+          <Text numberOfLines={1} style={{ fontSize: 16, fontWeight: viewedSection ? "600" : "700", color: viewedSection ? colors.muted : colors.foreground }}>{group.userName}</Text>
+          <Text numberOfLines={1} style={{ marginTop: 2, fontSize: 13, color: colors.muted }}>{latest ? formatStoryAge(latest.created_at, nowTick) : ""}</Text>
+        </View>
+      </Pressable>
+    );
+  };
+
+  const sectionTitle = (label: string) => (
+    <Text style={{ marginTop: 18, marginBottom: 4, fontSize: 13, fontWeight: "700", color: colors.muted }}>{label}</Text>
   );
 
+  // ───────────────────────── Render ─────────────────────────
+  const barProgressWidth = progress.interpolate({ inputRange: [0, 1], outputRange: ["0%", "100%"] });
+  const dragScale = dragY.interpolate({ inputRange: [0, 400], outputRange: [1, 0.86], extrapolate: "clamp" });
+  const backdropOpacity = dragY.interpolate({ inputRange: [0, 320], outputRange: [1, 0.15], extrapolate: "clamp" });
+  const enterTranslateX = enterAnim.interpolate({ inputRange: [0, 1], outputRange: [enterDirRef.current * 48, 0] });
+  const enterOpacity = enterAnim.interpolate({ inputRange: [0, 1], outputRange: [0.25, 1] });
+  const topBarsOffset = insets.top + 8;
+  const footerBottom = isKeyboardVisible ? keyboardHeight + 8 : Math.max(insets.bottom + 10, 20);
+  const activeFont = resolveStoryFont(activeStory?.text_font_family);
 
   return (
     <ScreenContainer className={embedded ? "flex-1" : "px-5 pt-3"}>
-      <ScrollView contentContainerStyle={{ paddingBottom: 48 }} showsVerticalScrollIndicator={false} refreshControl={<RefreshControl refreshing={isRefreshing} onRefresh={() => void handleRefresh()} tintColor={colors.primary} colors={[colors.primary]} />}>
-        <View className="mb-4 flex-row items-start justify-between">
+      <ScrollView contentContainerStyle={{ paddingBottom: embedded ? 32 : 120 }} showsVerticalScrollIndicator={false} refreshControl={<RefreshControl refreshing={isRefreshing} onRefresh={() => void handleRefresh()} tintColor={colors.primary} colors={[colors.primary]} />}>
+        <View className="mb-3 flex-row items-start justify-between">
           <View>
             {!embedded ? <Text className="text-2xl font-black text-foreground">Estados</Text> : null}
             {!embedded ? <Text className="text-xs text-muted">Comparte momentos que desaparecen en 24 horas</Text> : null}
-            {embedded ? <Text className="text-base font-black text-foreground">Privacidad de estados</Text> : null}
+            {embedded ? <Text className="text-base font-black text-foreground">Estados</Text> : null}
           </View>
           <Pressable onPress={storyPrivacy.open} accessibilityRole="button" accessibilityLabel="Configurar privacidad global de Estados" style={{ minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" }}>
             <IconSymbol name="gear" size={22} color={colors.primary} />
           </Pressable>
         </View>
 
-        {/* Anillos estilo WhatsApp: Mi estado + recientes + vistos */}
-        {(() => {
-          const selfGroup = groupedStories.find((group) => group.isSelf);
-          const mergedSelfStories = [
-            ...optimisticStories,
-            ...(selfGroup?.stories ?? []).filter((story) => !optimisticStories.some((optimistic) => optimistic.id === story.id)),
-          ];
-          const selfForRing: GroupedStoryUser = {
-            userId: user?.id ?? "self",
-            userName: "Mi estado",
-            avatarUrl: selfGroup?.avatarUrl ?? selfAvatarUrl ?? null,
-            isSelf: true,
-            stories: mergedSelfStories.length
-              ? mergedSelfStories
-              : [{
-                  id: -1,
-                  user_id: user?.id ?? "self",
-                  media_url: null,
-                  media_type: "text",
-                  audio_url: null,
-                  audio_name: null,
-                  caption: null,
-                  visibility: "friends",
-                  created_at: new Date().toISOString(),
-                  expires_at: new Date().toISOString(),
-                }],
-            latestCreatedAt: mergedSelfStories[0]?.created_at ?? new Date().toISOString(),
-          };
-          return (
-            <View className="mb-5">
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 14, paddingVertical: 4, paddingRight: 8 }}>
-                {renderRingChip(
-                  selfForRing,
-                  failedUpload ? "Error" : activeUpload ? "Subiendo…" : "Mi estado",
-                  () => {
-                    if (failedUpload) {
-                      const buttons: { text: string; style?: "cancel" | "destructive"; onPress?: () => void }[] = [
-                        { text: "Descartar", style: "destructive", onPress: () => void remove(failedUpload.id) },
-                        { text: "Cancelar", style: "cancel" },
-                      ];
-                      if (failedUpload.retryable !== false) {
-                        buttons.unshift({ text: "Reintentar", onPress: () => void retry(failedUpload.id) });
-                      }
-                      Alert.alert("No se pudo publicar", failedUpload.error || "Inténtalo de nuevo.", buttons);
-                      return;
-                    }
-                    if (mergedSelfStories.some((story) => story.id > 0)) {
-                      const idx = groupedStories.findIndex((g) => g.isSelf);
-                      if (idx >= 0) {
-                        setActiveGroupIndex(idx);
-                        setActiveStoryIndex(0);
-                        setProgressTimer(0);
-                      } else {
-                        openStoryComposeMenu();
-                      }
-                    } else {
-                      openStoryComposeMenu();
-                    }
-                  },
-                  openStoryComposeMenu,
-                  {
-                    empty: !mergedSelfStories.some((story) => story.id > 0),
-                    failed: Boolean(failedUpload),
-                    uploading: Boolean(activeUpload),
-                  },
-                )}
-                {recentFriendGroups.map((group) =>
-                  renderRingChip(
-                    group,
-                    group.userName.split(" ")[0] || group.userName,
-                    () => openGroupViewer(group, true),
-                  ),
-                )}
-                {viewedFriendGroups.map((group) =>
-                  renderRingChip(
-                    group,
-                    group.userName.split(" ")[0] || group.userName,
-                    () => openGroupViewer(group, true),
-                    undefined,
-                    { muted: true },
-                  ),
-                )}
-              </ScrollView>
-            </View>
-          );
-        })()}
+        {renderSelfRow()}
 
-        {/* Fallos/subida se reflejan en el anillo de Mi estado */}
-
-        {/* Estados: solo carrusel de anillos (sin lista duplicada) */}
-        {isLoading ? (
-          <View accessibilityLabel="Cargando estados" className="gap-3 mt-2">
-            <View className="h-16 rounded-2xl" style={{ backgroundColor: `${colors.border}55` }} />
-          </View>
-        ) : loadError ? (
-          <View className="mt-2 rounded-2xl border p-6 items-center" style={{ borderColor: `${colors.error}66`, backgroundColor: `${colors.error}12` }}>
-            <Text className="text-center text-sm text-foreground">{loadError}</Text>
-            <Pressable onPress={() => void handleRefresh()} accessibilityRole="button" accessibilityLabel="Reintentar cargar estados" style={{ minHeight: 44, justifyContent: "center" }}>
-              <Text className="font-bold" style={{ color: colors.primary }}>Reintentar</Text>
-            </Pressable>
-          </View>
-        ) : friendGroups.length === 0 ? (
-          <Text className="mt-3 text-sm text-muted">No hay estados recientes de tus amigos.</Text>
-        ) : recentFriendGroups.length === 0 ? (
-          <Text className="mt-3 text-sm text-muted">Ya viste todas las actualizaciones nuevas.</Text>
+        {loadError ? (
+          <Pressable onPress={() => void handleRefresh()} accessibilityRole="button" accessibilityLabel="Reintentar cargar estados" style={{ marginTop: 10, borderRadius: 14, borderWidth: 1, paddingHorizontal: 14, paddingVertical: 10, borderColor: `${colors.error}55`, backgroundColor: `${colors.error}12` }}>
+            <Text style={{ fontSize: 13, color: colors.foreground }}>{loadError}</Text>
+            <Text style={{ marginTop: 2, fontSize: 13, fontWeight: "700", color: colors.primary }}>Reintentar</Text>
+          </Pressable>
         ) : null}
+
+        {isLoading ? (
+          <View accessibilityLabel="Cargando estados" style={{ marginTop: 22, gap: 18 }}>
+            {[0, 1, 2].map((index) => (
+              <View key={index} style={{ flexDirection: "row", alignItems: "center", gap: 14 }}>
+                <View style={{ width: 60, height: 60, borderRadius: 30, backgroundColor: `${colors.border}66` }} />
+                <View style={{ flex: 1, gap: 8 }}>
+                  <View style={{ width: "45%", height: 12, borderRadius: 6, backgroundColor: `${colors.border}66` }} />
+                  <View style={{ width: "28%", height: 10, borderRadius: 5, backgroundColor: `${colors.border}44` }} />
+                </View>
+              </View>
+            ))}
+          </View>
+        ) : (
+          <>
+            {recentFriendGroups.length > 0 ? sectionTitle("Recientes") : null}
+            {recentFriendGroups.map((group) => renderFriendRow(group, false))}
+            {viewedFriendGroups.length > 0 ? sectionTitle("Vistos") : null}
+            {viewedFriendGroups.map((group) => renderFriendRow(group, true))}
+            {friendGroups.length === 0 && !loadError ? (
+              <View style={{ marginTop: 40, alignItems: "center", paddingHorizontal: 24 }}>
+                <Text style={{ textAlign: "center", fontSize: 15, fontWeight: "700", color: colors.foreground }}>No hay actualizaciones recientes</Text>
+                <Text style={{ marginTop: 6, textAlign: "center", fontSize: 13, color: colors.muted }}>Cuando tus amigos publiquen estados, los verás aquí.</Text>
+              </View>
+            ) : null}
+          </>
+        )}
       </ScrollView>
+
+      {!embedded ? (
+        <View pointerEvents="box-none" style={{ position: "absolute", right: 4, bottom: 20, alignItems: "center", gap: 14 }}>
+          <Pressable onPress={() => chooseComposeOption("text")} accessibilityRole="button" accessibilityLabel="Crear estado de texto" style={{ width: 46, height: 46, borderRadius: 23, alignItems: "center", justifyContent: "center", backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, shadowColor: "#000", shadowOpacity: 0.18, shadowRadius: 6, shadowOffset: { width: 0, height: 2 }, elevation: 4 }}>
+            <Text style={{ fontSize: 20 }}>✏️</Text>
+          </Pressable>
+          <Pressable onPress={() => chooseComposeOption("camera")} accessibilityRole="button" accessibilityLabel="Abrir cámara para un estado" style={{ width: 58, height: 58, borderRadius: 29, alignItems: "center", justifyContent: "center", backgroundColor: colors.primary, shadowColor: "#000", shadowOpacity: 0.25, shadowRadius: 8, shadowOffset: { width: 0, height: 3 }, elevation: 6 }}>
+            <Text style={{ fontSize: 24 }}>📷</Text>
+          </Pressable>
+        </View>
+      ) : null}
 
       <StoryPrivacySettingsModal
         userId={user?.id}
@@ -1321,208 +1520,248 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
         onClose={storyPrivacy.close}
         onSaved={storyPrivacy.setSettings}
       />
+
+      {/* Hoja para elegir cómo crear un estado */}
+      <Modal visible={showComposeSheet} transparent animationType="fade" onRequestClose={() => setShowComposeSheet(false)}>
+        <View style={{ flex: 1, justifyContent: "flex-end" }}>
+          <Pressable accessibilityRole="button" accessibilityLabel="Cerrar" onPress={() => setShowComposeSheet(false)} style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: "rgba(0,0,0,0.55)" }} />
+          <View style={{ borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: 20, paddingTop: 10, paddingBottom: Math.max(insets.bottom + 12, 24), backgroundColor: colors.surface }}>
+            <View style={{ alignSelf: "center", width: 40, height: 4, borderRadius: 2, marginBottom: 14, backgroundColor: `${colors.border}` }} />
+            <Text style={{ fontSize: 17, fontWeight: "800", color: colors.foreground, marginBottom: 6 }}>Nuevo estado</Text>
+            {([
+              { key: "camera", emoji: "📷", label: "Cámara", hint: "Foto o vídeo al momento" },
+              { key: "gallery", emoji: "🖼️", label: "Galería", hint: "Elige una foto o un vídeo" },
+              { key: "text", emoji: "✏️", label: "Texto", hint: "Escribe sobre un fondo de color" },
+            ] as const).map((option) => (
+              <Pressable key={option.key} onPress={() => chooseComposeOption(option.key)} accessibilityRole="button" accessibilityLabel={option.label} style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: 14, paddingVertical: 12, opacity: pressed ? 0.6 : 1 })}>
+                <View style={{ width: 44, height: 44, borderRadius: 22, alignItems: "center", justifyContent: "center", backgroundColor: `${colors.primary}22` }}>
+                  <Text style={{ fontSize: 20 }}>{option.emoji}</Text>
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={{ fontSize: 15, fontWeight: "700", color: colors.foreground }}>{option.label}</Text>
+                  <Text style={{ fontSize: 12, color: colors.muted }}>{option.hint}</Text>
+                </View>
+              </Pressable>
+            ))}
+          </View>
+        </View>
+      </Modal>
+
+      {/* Creador de estado de texto */}
       <Modal visible={showTextCreator} animationType="fade" presentationStyle="fullScreen" onRequestClose={() => setShowTextCreator(false)}>
         <View className="flex-1" style={{ backgroundColor: textBackgroundColor, paddingTop: Math.max(insets.top, 16), paddingBottom: isKeyboardVisible ? keyboardHeight + 8 : Math.max(insets.bottom, 16) }}>
           <View className="flex-row items-center justify-between px-5">
             <Pressable onPress={() => setShowTextCreator(false)} accessibilityRole="button" accessibilityLabel="Volver" style={{ minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" }}><IconSymbol name="chevron.left" size={24} color="#FFFFFF" /></Pressable>
-            <View className="flex-row items-center gap-2">
-              <Pressable onPress={() => setTextFontFamily((current) => TEXT_STORY_FONTS[(TEXT_STORY_FONTS.indexOf(current) + 1) % TEXT_STORY_FONTS.length])} accessibilityRole="button" accessibilityLabel="Cambiar tipografía" style={{ minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center", borderRadius: 22, backgroundColor: "rgba(0,0,0,0.22)" }}><Text style={{ color: "#FFFFFF", fontWeight: "900", fontSize: 18 }}>T</Text></Pressable>
-              <Pressable onPress={() => setTextBackgroundColor((current) => TEXT_STORY_BACKGROUNDS[(TEXT_STORY_BACKGROUNDS.indexOf(current) + 1) % TEXT_STORY_BACKGROUNDS.length])} accessibilityRole="button" accessibilityLabel="Cambiar color de fondo" style={{ minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center", borderRadius: 22, backgroundColor: "rgba(0,0,0,0.22)" }}><IconSymbol name="photo.fill" size={19} color="#FFFFFF" /></Pressable>
-            </View>
+            <Pressable onPress={() => setTextFontFamily((current) => TEXT_STORY_FONTS[(TEXT_STORY_FONTS.indexOf(current) + 1) % TEXT_STORY_FONTS.length])} accessibilityRole="button" accessibilityLabel="Cambiar tipografía" style={{ minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center", borderRadius: 22, backgroundColor: "rgba(0,0,0,0.22)" }}><Text style={{ color: "#FFFFFF", fontWeight: "900", fontSize: 18 }}>T</Text></Pressable>
           </View>
           <View className="flex-1 items-center justify-center px-8">
-            <TextInput value={textDraft} onChangeText={setTextDraft} maxLength={500} multiline autoFocus placeholder="Escribe un estado…" placeholderTextColor="rgba(255,255,255,0.65)" style={{ width: "100%", color: "#FFFFFF", fontFamily: textFontFamily, fontSize: 30, fontWeight: "800", textAlign: "center", maxHeight: 220 }} />
+            <TextInput value={textDraft} onChangeText={setTextDraft} maxLength={500} multiline autoFocus placeholder="Escribe un estado…" placeholderTextColor="rgba(255,255,255,0.65)" style={{ width: "100%", color: "#FFFFFF", fontFamily: resolveStoryFont(textFontFamily), fontSize: storyTextFontSize(textDraft.length), fontWeight: "800", textAlign: "center", maxHeight: 280 }} />
           </View>
-          <View className="items-end px-6"><Pressable onPress={() => void publishTextStory()} disabled={!textDraft.trim() || isPublishingText} accessibilityRole="button" accessibilityLabel="Publicar estado de texto" style={{ width: 56, height: 56, borderRadius: 28, alignItems: "center", justifyContent: "center", backgroundColor: "#17120E", opacity: textDraft.trim() && !isPublishingText ? 1 : 0.5 }}><IconSymbol name="paperplane.fill" size={22} color="#FFFFFF" /></Pressable></View>
+          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 20 }}>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 10, alignItems: "center", paddingRight: 12 }} style={{ flex: 1 }}>
+              {TEXT_STORY_BACKGROUNDS.map((color) => (
+                <Pressable key={color} onPress={() => setTextBackgroundColor(color)} accessibilityRole="button" accessibilityLabel={`Fondo ${color}`} hitSlop={6} style={{ width: 30, height: 30, borderRadius: 15, backgroundColor: color, borderWidth: color === textBackgroundColor ? 3 : 2, borderColor: color === textBackgroundColor ? "#FFFFFF" : "rgba(255,255,255,0.45)" }} />
+              ))}
+            </ScrollView>
+            <Pressable onPress={() => void publishTextStory()} disabled={!textDraft.trim() || isPublishingText} accessibilityRole="button" accessibilityLabel="Publicar estado de texto" style={{ width: 56, height: 56, borderRadius: 28, alignItems: "center", justifyContent: "center", backgroundColor: "#17120E", opacity: textDraft.trim() && !isPublishingText ? 1 : 0.5 }}>
+              {isPublishingText ? <ActivityIndicator color="#FFFFFF" /> : <IconSymbol name="paperplane.fill" size={22} color="#FFFFFF" />}
+            </Pressable>
+          </View>
         </View>
       </Modal>
 
-      {/* Modal Compositor Inmersivo Estilo WhatsApp */}
+      {/* Compositor de foto */}
       <Modal visible={Boolean(selectedMedia)} animationType="slide" presentationStyle="fullScreen" onRequestClose={() => setSelectedMedia(null)}>
         <View style={{ flex: 1, backgroundColor: "#000000" }}>
-          <View style={{ position: "absolute", inset: 0, alignItems: "center", justifyContent: "center" }}>
-            {selectedMedia?.type === "image" ? <ExpoImage source={{ uri: selectedMedia.uri }} style={{ width: "100%", height: "100%" }} contentFit="contain" cachePolicy="disk" /> : selectedMedia ? <PreviewVideo uri={selectedMedia.uri} trimStart={trimRange.start} trimEnd={trimRange.end} muted={previewMuted} onDuration={(duration) => { setVideoDuration(duration); setTrimRange((current) => ({ start: Math.min(current.start, Math.max(0, duration - 0.1)), end: Math.min(current.end, duration) })); }} /> : null}
+          <View style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, alignItems: "center", justifyContent: "center" }}>
+            {selectedMedia ? <ExpoImage source={{ uri: selectedMedia.uri }} style={{ width: "100%", height: "100%" }} contentFit="contain" cachePolicy="disk" /> : null}
           </View>
           <LinearGradient pointerEvents="none" colors={["rgba(0,0,0,0.62)", "rgba(0,0,0,0)"]} style={{ position: "absolute", top: 0, left: 0, right: 0, height: 180 }} />
           <LinearGradient pointerEvents="none" colors={["rgba(0,0,0,0)", "rgba(0,0,0,0.84)"]} style={{ position: "absolute", bottom: 0, left: 0, right: 0, height: 240 }} />
           <View style={{ zIndex: 10, paddingTop: Math.max(insets.top + 8, 20), paddingHorizontal: 14, flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
             <Pressable onPress={() => setSelectedMedia(null)} accessibilityRole="button" accessibilityLabel="Volver" style={{ width: 42, height: 42, borderRadius: 21, backgroundColor: "rgba(0,0,0,0.5)", alignItems: "center", justifyContent: "center" }}><IconSymbol name="chevron.left" size={24} color="#FFFFFF" /></Pressable>
-            <View style={{ width: 42 }} />
-            {selectedMedia?.type === "video" ? <Pressable onPress={() => setPreviewMuted((muted) => !muted)} accessibilityRole="button" accessibilityLabel={previewMuted ? "Activar sonido de la vista previa" : "Silenciar vista previa"} style={{ width: 42, height: 42, borderRadius: 21, alignItems: "center", justifyContent: "center", backgroundColor: "rgba(0,0,0,0.5)" }}><IconSymbol name={previewMuted ? "speaker.slash.fill" : "speaker.wave.2.fill"} size={20} color="#FFFFFF" /></Pressable> : <View style={{ width: 42 }} />}
           </View>
-          {selectedMedia?.type === "video" ? <View style={{ zIndex: 10, paddingHorizontal: 14 }}><TrimRangeControl duration={videoDuration} range={trimRange} colors={colors} onChange={setTrimRange} /></View> : null}
           <View style={{ zIndex: 10, marginTop: "auto", paddingHorizontal: 14, paddingBottom: isKeyboardVisible ? keyboardHeight + 12 : Math.max(insets.bottom + 12, 24), paddingTop: 12, flexDirection: "row", alignItems: "center", gap: 10 }}>
-            <TextInput value={caption} onChangeText={setCaption} placeholder="Añade un comentario…" placeholderTextColor="rgba(255,255,255,0.65)" style={{ flex: 1, minHeight: 48, borderRadius: 24, paddingHorizontal: 18, color: "#FFFFFF", fontSize: 15, backgroundColor: "rgba(28,28,30,0.88)", borderWidth: 1, borderColor: "rgba(255,255,255,0.18)" }} />
+            <TextInput value={caption} onChangeText={setCaption} placeholder="Añade un comentario…" placeholderTextColor="rgba(255,255,255,0.65)" maxLength={200} style={{ flex: 1, minHeight: 48, borderRadius: 24, paddingHorizontal: 18, color: "#FFFFFF", fontSize: 15, backgroundColor: "rgba(28,28,30,0.88)", borderWidth: 1, borderColor: "rgba(255,255,255,0.18)" }} />
             <Pressable onPress={() => void publishStory()} disabled={isUploading} accessibilityRole="button" accessibilityLabel="Publicar estado" style={{ width: 50, height: 50, borderRadius: 25, alignItems: "center", justifyContent: "center", backgroundColor: colors.primary, opacity: isUploading ? 0.6 : 1 }}><IconSymbol name="paperplane.fill" size={21} color="#FFFFFF" /></Pressable>
           </View>
         </View>
       </Modal>
 
-      {/* Visor Inmersivo Estilo WhatsApp */}
-      <Modal visible={activeGroup !== null && activeStory !== null} animationType="fade" transparent onRequestClose={closeStoryViewer}>
+      {/* Visor inmersivo */}
+      <Modal visible={activeGroup !== null && activeStory !== null} animationType="fade" transparent statusBarTranslucent onRequestClose={closeStoryViewer}>
         {activeGroup && activeStory ? (
-          <Animated.View onTouchStart={handleViewerTouchStart} onTouchEnd={handleViewerTouchEnd} onTouchCancel={handleViewerTouchEnd} style={[{ flex: 1, position: "relative", backgroundColor: "#000000" }, { transform: [{ perspective: 900 }, { rotateY: profileTransition.interpolate({ inputRange: [-1, 0, 1], outputRange: ["-90deg", "0deg", "90deg"] }) }] }]}>
-            <LinearGradient pointerEvents="none" colors={["rgba(0,0,0,0.72)", "rgba(0,0,0,0)"]} locations={[0, 1]} style={{ position: "absolute", top: 0, left: 0, right: 0, height: 170, zIndex: 2 }} />
-            {!isChromeHidden ? <View pointerEvents="none" style={{ position: "absolute", top: Math.max(insets.top, 12), left: 12, right: 12, zIndex: 3, flexDirection: "row", gap: 5 }}>
-              {activeGroup.stories.map((story, index) => {
-                const isPassed = index < activeStoryIndex;
-                const isCurrent = index === activeStoryIndex;
-                return (
-                  <View key={story.id} style={{ flex: 1, height: 3, overflow: "hidden", borderRadius: 3, backgroundColor: "rgba(255,255,255,0.3)" }}>
-                    <View style={{ height: "100%", width: isPassed ? "100%" : isCurrent ? `${progressTimer * 100}%` : "0%", backgroundColor: "#FFFFFF" }} />
+          <View style={{ flex: 1 }}>
+            <Animated.View pointerEvents="none" style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: "#000000", opacity: backdropOpacity }} />
+            <Animated.View style={{ flex: 1, backgroundColor: "#000000", opacity: enterOpacity, transform: [{ translateY: dragY }, { translateX: enterTranslateX }, { scale: dragScale }] }}>
+              {/* Contenido */}
+              <View pointerEvents="none" style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 1, alignItems: "center", justifyContent: "center" }}>
+                {activeStory.media_type === "video" && activeStory.media_url ? (
+                  <>
+                    <StoryVideo key={`story-video-${activeStory.id}-${replayNonce}`} uri={activeStory.media_url} muted={videoMuted || Boolean(activeStory.is_muted)} paused={playbackPaused} trimStart={activeStory.trim_start_sec ?? 0} trimEnd={activeStory.trim_end_sec} onReady={() => setIsStoryMediaLoading(false)} onTimeUpdate={handleVideoTimeUpdate} />
+                    {activeStory.text_content ? <View style={{ position: "absolute", left: 24, right: 24, top: "42%", alignItems: "center" }}><Text style={{ color: "#FFFFFF", fontSize: 26, fontWeight: "800", textAlign: "center", textShadowColor: "rgba(0,0,0,0.7)", textShadowOffset: { width: 0, height: 2 }, textShadowRadius: 6 }}>{activeStory.text_content}</Text></View> : null}
+                  </>
+                ) : activeStory.media_type === "text" ? (
+                  <View style={{ width: "100%", height: "100%", alignItems: "center", justifyContent: "center", paddingHorizontal: 32, backgroundColor: activeStory.text_background_color || colors.primary }}>
+                    <Text style={{ color: "#FFFFFF", fontFamily: activeFont, fontSize: storyTextFontSize(activeStory.text_content?.length ?? 0), fontWeight: "800", textAlign: "center" }}>{activeStory.text_content}</Text>
                   </View>
-                );
-              })}
-            </View> : null}
-
-            {!isChromeHidden ? <View style={{ position: "absolute", top: Math.max(insets.top + 24, 44), left: 16, right: 12, zIndex: 4, flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-                <View style={{ width: 38, height: 38, borderRadius: 19, overflow: "hidden", alignItems: "center", justifyContent: "center", backgroundColor: colors.primary }}>
-                  {activeGroup.avatarUrl ? (
-                    <ExpoImage source={avatarSource(activeGroup.avatarUrl)} style={{ width: 38, height: 38, borderRadius: 19 }} contentFit="cover" cachePolicy={AVATAR_CACHE_POLICY} />
-                  ) : (
-                    <Text style={{ color: "#FFFFFF", fontWeight: "800" }}>{activeGroup.userName[0]?.toUpperCase() ?? "?"}</Text>
-                  )}
-                </View>
-                <View>
-                  <Text style={{ color: "#FFFFFF", fontSize: 14, fontWeight: "800" }}>{activeGroup.userName}</Text>
-                  <Text style={{ color: "rgba(255,255,255,0.7)", fontSize: 11 }}>{storyAgeById.get(activeStory.id) ?? formatStoryAge(activeStory.created_at)}</Text>
-                </View>
-              </View>
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-                {activeStory.media_type === "video" ? <Pressable onPress={() => setVideoMuted((muted) => !muted)} hitSlop={8} accessibilityRole="button" accessibilityLabel={videoMuted ? "Activar sonido" : "Silenciar vídeo"} style={{ minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" }}><IconSymbol name={videoMuted ? "speaker.slash.fill" : "speaker.wave.2.fill"} size={20} color="#FFFFFF" /></Pressable> : null}
-                {activeGroup.isSelf ? (
-                  <Pressable onPress={() => void deleteStory(activeStory.id)} hitSlop={8} accessibilityRole="button" accessibilityLabel="Eliminar estado" style={{ minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" }}>
-                    <IconSymbol name="trash.fill" size={20} color="#FF6B6B" />
-                  </Pressable>
+                ) : activeStory.media_url ? (
+                  <ExpoImage key={`story-image-${activeStory.id}`} source={{ uri: activeStory.media_url }} style={{ width: "100%", height: "100%" }} contentFit="contain" cachePolicy="disk" transition={0} onLoad={() => setIsStoryMediaLoading(false)} onError={() => setIsStoryMediaLoading(false)} />
                 ) : null}
+                {isStoryMediaLoading ? <View style={{ position: "absolute", alignItems: "center", justifyContent: "center" }}><ActivityIndicator color="#FFFFFF" size="large" /></View> : null}
               </View>
-            </View> : null}
 
-            <View pointerEvents="none" style={{ position: "absolute", inset: 0, zIndex: 1, alignItems: "center", justifyContent: "center" }}>
-              {activeStory.media_type === "video" && activeStory.media_url ? <><StoryVideo key={`story-video-${activeStory.id}`} uri={activeStory.media_url} muted={videoMuted || Boolean(activeStory.is_muted)} paused={isPaused || showViewers} trimStart={activeStory.trim_start_sec ?? 0} trimEnd={activeStory.trim_end_sec} onReady={() => setIsStoryMediaLoading(false)} onTimeUpdate={handleVideoTimeUpdate} />{activeStory.text_content ? <View pointerEvents="none" style={{ position: "absolute", left: 24, right: 24, top: "42%", alignItems: "center" }}><Text style={{ color: "#FFFFFF", fontSize: 26, fontWeight: "800", textAlign: "center", textShadowColor: "rgba(0,0,0,0.7)", textShadowOffset: { width: 0, height: 2 }, textShadowRadius: 6 }}>{activeStory.text_content}</Text></View> : null}</> : activeStory.media_type === "text" ? <View style={{ width: "100%", height: "100%", alignItems: "center", justifyContent: "center", padding: 32, backgroundColor: activeStory.text_background_color || colors.primary }}><Text style={{ color: "#FFFFFF", fontFamily: activeStory.text_font_family || "System", fontSize: 30, fontWeight: "800", textAlign: "center" }}>{activeStory.text_content}</Text></View> : activeStory.media_url ? <ExpoImage source={{ uri: activeStory.media_url }} style={{ width: "100%", height: "100%" }} contentFit="contain" cachePolicy="disk" transition={520} onLoad={() => setIsStoryMediaLoading(false)} onError={() => setIsStoryMediaLoading(false)} /> : null}
-              {isStoryMediaLoading ? <View pointerEvents="none" style={{ position: "absolute", inset: 0, alignItems: "center", justifyContent: "center", backgroundColor: "rgba(0,0,0,0.35)" }}><View style={{ width: "78%", height: "62%", borderRadius: 20, backgroundColor: "rgba(255,255,255,0.06)" }} /><ActivityIndicator color="#FFFFFF" size="large" style={{ position: "absolute" }} /></View> : null}
-            </View>
+              <LinearGradient pointerEvents="none" colors={["rgba(0,0,0,0.7)", "rgba(0,0,0,0)"]} style={{ position: "absolute", top: 0, left: 0, right: 0, height: 170, zIndex: 2 }} />
+              <LinearGradient pointerEvents="none" colors={["rgba(0,0,0,0)", "rgba(0,0,0,0.72)"]} style={{ position: "absolute", bottom: 0, left: 0, right: 0, height: 230, zIndex: 2 }} />
 
-            <View pointerEvents="none" style={{ position: "absolute", left: 0, right: 0, bottom: 120, alignItems: "center", zIndex: 5 }}>
-              {flyingEmojis.map((item) => <Animated.Text key={item.id} style={{ position: "absolute", fontSize: 34, transform: [{ translateY: item.translateY }], opacity: item.opacity }}>{item.emoji}</Animated.Text>)}
-            </View>
+              {/* Capa de gestos: debajo de los controles, encima del contenido */}
+              <View {...panResponder.panHandlers} accessibilityLabel="Zona de gestos del estado" style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 3 }} />
 
-            <View style={{ position: "absolute", top: 115, bottom: 150, left: 0, right: 0, zIndex: 2, flexDirection: "row" }}>
-              <Pressable
-                onPress={() => {
-                  if (activeStoryIndex > 0) {
-                    setActiveStoryIndex((index) => index - 1);
-                    setProgressTimer(0);
-                    return;
-                  }
-                  if (activeGroupIndex !== null && activeGroupIndex > 0) {
-                    const prev = activeGroupIndex - 1;
-                    const prevGroup = groupedStories[prev];
-                    setActiveGroupIndex(prev);
-                    setActiveStoryIndex(Math.max(0, (prevGroup?.stories.length ?? 1) - 1));
-                    setProgressTimer(0);
-                  }
-                }}
-                onLongPress={() => setIsPaused(true)}
-                onPressOut={() => setIsPaused(false)}
-                accessibilityRole="button"
-                accessibilityLabel="Estado anterior"
-                style={{ flex: 0.35 }}
-              />
-              <Pressable
-                onPress={() => {
-                  if (activeStoryIndex < activeGroup.stories.length - 1) {
-                    setActiveStoryIndex((index) => index + 1);
-                    setProgressTimer(0);
-                    return;
-                  }
-                  advanceActiveStory();
-                }}
-                onLongPress={() => setIsPaused(true)}
-                onPressOut={() => setIsPaused(false)}
-                accessibilityRole="button"
-                accessibilityLabel="Siguiente estado"
-                style={{ flex: 0.65 }}
-              />
-            </View>
-
-            {!isChromeHidden ? <View style={{ position: "absolute", left: 16, right: 16, bottom: isKeyboardVisible ? keyboardHeight + 8 : Math.max(insets.bottom + 12, 28), zIndex: 4 }}>
-              {activeStory.caption ? <Text style={{ marginBottom: 12, paddingHorizontal: 14, color: "#FFFFFF", textAlign: "center", fontSize: 14, fontWeight: "600" }}>{activeStory.caption}</Text> : null}
-              {activeGroup.isSelf ? (
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-                  <Pressable
-                    onPress={(event) => {
-                      stopEventPropagation(event);
-                      closeStoryViewer();
-                      openStoryComposeMenu();
-                    }}
-                    accessibilityRole="button"
-                    accessibilityLabel="Añadir otro estado"
-                    style={{ minHeight: 44, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, borderRadius: 24, paddingHorizontal: 16, backgroundColor: colors.primary }}
-                  >
-                    <IconSymbol name="plus" size={16} color="#FFFFFF" />
-                    <Text style={{ color: "#FFFFFF", fontSize: 13, fontWeight: "800" }}>Añadir</Text>
-                  </Pressable>
-                  <Pressable onPress={(event) => { stopEventPropagation(event); void loadViewers(activeStory.id); }} accessibilityRole="button" accessibilityLabel="Ver quién vio este estado" style={{ flex: 1, minHeight: 44, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, borderRadius: 24, paddingHorizontal: 14, backgroundColor: "rgba(0,0,0,0.68)" }}>
-                    <IconSymbol name="eye" size={17} color="#FFFFFF" />
-                    <Text style={{ color: "#FFFFFF", fontSize: 13, fontWeight: "800" }}>Visto por {viewerCountByStory[activeStory.id] ?? viewers.length}</Text>
-                  </Pressable>
-                </View>
-              ) : (
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                  <View style={{ flex: 1, minHeight: 46, flexDirection: "row", alignItems: "center", borderRadius: 24, paddingLeft: 14, paddingRight: 6, backgroundColor: "rgba(0,0,0,0.68)" }}>
-                    <TextInput value={storyReply} onChangeText={setStoryReply} placeholder="Responder" placeholderTextColor="rgba(255,255,255,0.65)" style={{ flex: 1, minHeight: 40, color: "#FFFFFF", fontSize: 14 }} returnKeyType="send" onFocus={() => setIsPaused(true)} onBlur={() => setIsPaused(false)} onSubmitEditing={() => void sendStoryReply()} />
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 1 }}>
-                      {["😍", "😂", "😮"].map((emoji) => <Pressable key={emoji} onPress={(event) => { stopEventPropagation(event); void sendQuickReaction(emoji); }} hitSlop={5} style={{ padding: 5 }}><Text style={{ fontSize: 19 }}>{emoji}</Text></Pressable>)}
+              {/* Barras de progreso */}
+              <Animated.View pointerEvents="none" style={{ position: "absolute", top: topBarsOffset, left: 10, right: 10, zIndex: 5, flexDirection: "row", gap: 4, opacity: chromeOpacity }}>
+                {activeGroup.stories.map((story, index) => {
+                  const isPassed = index < activeStoryIndex;
+                  const isCurrent = index === activeStoryIndex;
+                  return (
+                    <View key={story.id} style={{ flex: 1, height: 3, overflow: "hidden", borderRadius: 2, backgroundColor: "rgba(255,255,255,0.32)" }}>
+                      {isCurrent
+                        ? <Animated.View style={{ height: "100%", width: barProgressWidth, backgroundColor: "#FFFFFF" }} />
+                        : <View style={{ height: "100%", width: isPassed ? "100%" : "0%", backgroundColor: "#FFFFFF" }} />}
                     </View>
-                  </View>
-                  <Pressable onPress={(event) => { stopEventPropagation(event); void toggleReaction(activeStory.id, "❤️"); }} style={{ width: 46, height: 46, borderRadius: 23, alignItems: "center", justifyContent: "center", backgroundColor: reactionByStory[activeStory.id] === "❤️" ? "#2F80ED" : "rgba(0,0,0,0.68)" }}>
-                    <IconSymbol name="heart.fill" size={21} color="#FFFFFF" />
+                  );
+                })}
+              </Animated.View>
+
+              {/* Cabecera */}
+              <Animated.View pointerEvents="box-none" style={{ position: "absolute", top: topBarsOffset + 12, left: 4, right: 8, zIndex: 5, flexDirection: "row", alignItems: "center", justifyContent: "space-between", opacity: chromeOpacity }}>
+                <View pointerEvents="box-none" style={{ flexDirection: "row", alignItems: "center", flex: 1 }}>
+                  <Pressable onPress={closeStoryViewer} hitSlop={8} accessibilityRole="button" accessibilityLabel="Cerrar estados" style={{ minWidth: 40, minHeight: 44, alignItems: "center", justifyContent: "center" }}>
+                    <IconSymbol name="chevron.left" size={24} color="#FFFFFF" />
                   </Pressable>
+                  <View style={{ width: 38, height: 38, borderRadius: 19, overflow: "hidden", alignItems: "center", justifyContent: "center", backgroundColor: colors.primary }}>
+                    {activeGroup.avatarUrl ? (
+                      <ExpoImage source={avatarSource(activeGroup.avatarUrl)} style={{ width: 38, height: 38, borderRadius: 19 }} contentFit="cover" cachePolicy={AVATAR_CACHE_POLICY} />
+                    ) : (
+                      <Text style={{ color: "#FFFFFF", fontWeight: "800" }}>{activeGroup.userName[0]?.toUpperCase() ?? "?"}</Text>
+                    )}
+                  </View>
+                  <View pointerEvents="none" style={{ marginLeft: 10, flexShrink: 1 }}>
+                    <Text numberOfLines={1} style={{ color: "#FFFFFF", fontSize: 15, fontWeight: "800" }}>{activeGroup.userName}</Text>
+                    <Text style={{ color: "rgba(255,255,255,0.78)", fontSize: 12 }}>{formatStoryAge(activeStory.created_at, nowTick)}</Text>
+                  </View>
                 </View>
-              )}
-            </View> : null}
-          </Animated.View>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                  {activeStory.media_type === "video" ? <Pressable onPress={() => setVideoMuted((muted) => !muted)} hitSlop={8} accessibilityRole="button" accessibilityLabel={videoMuted ? "Activar sonido" : "Silenciar vídeo"} style={{ minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" }}><IconSymbol name={videoMuted ? "speaker.slash.fill" : "speaker.wave.2.fill"} size={20} color="#FFFFFF" /></Pressable> : null}
+                  {activeGroup.isSelf && activeStory.id > 0 ? (
+                    <Pressable onPress={() => void deleteStory(activeStory.id)} hitSlop={8} accessibilityRole="button" accessibilityLabel="Eliminar estado" style={{ minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" }}>
+                      <IconSymbol name="trash.fill" size={20} color="#FF6B6B" />
+                    </Pressable>
+                  ) : null}
+                </View>
+              </Animated.View>
+
+              {/* Reacciones flotantes */}
+              <View pointerEvents="none" style={{ position: "absolute", left: 0, right: 0, bottom: 130, alignItems: "center", zIndex: 6 }}>
+                {flyingEmojis.map((item) => <Animated.Text key={item.id} style={{ position: "absolute", fontSize: 38, transform: [{ translateY: item.translateY }], opacity: item.opacity }}>{item.emoji}</Animated.Text>)}
+              </View>
+
+              {replyToast ? (
+                <View pointerEvents="none" style={{ position: "absolute", left: 0, right: 0, bottom: footerBottom + 70, alignItems: "center", zIndex: 6 }}>
+                  <View style={{ borderRadius: 18, paddingHorizontal: 14, paddingVertical: 8, backgroundColor: "rgba(40,40,40,0.92)" }}>
+                    <Text style={{ color: "#FFFFFF", fontSize: 13, fontWeight: "700" }}>{replyToast}</Text>
+                  </View>
+                </View>
+              ) : null}
+
+              {/* Pie: leyenda + responder / vistas */}
+              <Animated.View pointerEvents="box-none" style={{ position: "absolute", left: 14, right: 14, bottom: footerBottom, zIndex: 5, opacity: chromeOpacity }}>
+                {activeStory.caption ? <Text pointerEvents="none" style={{ marginBottom: 12, paddingHorizontal: 10, color: "#FFFFFF", textAlign: "center", fontSize: 15, fontWeight: "600", textShadowColor: "rgba(0,0,0,0.6)", textShadowOffset: { width: 0, height: 1 }, textShadowRadius: 4 }}>{activeStory.caption}</Text> : null}
+                {activeGroup.isSelf ? (
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+                    <Pressable
+                      onPress={(event) => {
+                        stopEventPropagation(event);
+                        closeStoryViewer();
+                        runAfterModalCloses(openComposeSheet);
+                      }}
+                      accessibilityRole="button"
+                      accessibilityLabel="Añadir otro estado"
+                      style={{ minHeight: 44, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, borderRadius: 24, paddingHorizontal: 16, backgroundColor: colors.primary }}
+                    >
+                      <IconSymbol name="plus" size={16} color="#FFFFFF" />
+                      <Text style={{ color: "#FFFFFF", fontSize: 13, fontWeight: "800" }}>Añadir</Text>
+                    </Pressable>
+                    <Pressable onPress={(event) => { stopEventPropagation(event); void loadViewers(activeStory.id); }} disabled={activeStory.id <= 0} accessibilityRole="button" accessibilityLabel="Ver quién vio este estado" style={{ flex: 1, minHeight: 44, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, borderRadius: 24, paddingHorizontal: 14, backgroundColor: "rgba(0,0,0,0.6)", opacity: activeStory.id <= 0 ? 0.5 : 1 }}>
+                      <IconSymbol name="eye" size={17} color="#FFFFFF" />
+                      <Text style={{ color: "#FFFFFF", fontSize: 13, fontWeight: "800" }}>{activeStory.id <= 0 ? "Publicando…" : `Visto por ${viewerCountByStory[activeStory.id] ?? 0}`}</Text>
+                    </Pressable>
+                  </View>
+                ) : (
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                    <View style={{ flex: 1, minHeight: 46, flexDirection: "row", alignItems: "center", borderRadius: 24, paddingLeft: 16, paddingRight: 6, backgroundColor: "rgba(0,0,0,0.6)", borderWidth: 1, borderColor: "rgba(255,255,255,0.22)" }}>
+                      <TextInput ref={replyInputRef} value={storyReply} onChangeText={setStoryReply} placeholder="Responder" placeholderTextColor="rgba(255,255,255,0.7)" style={{ flex: 1, minHeight: 40, color: "#FFFFFF", fontSize: 14 }} returnKeyType="send" maxLength={500} onFocus={() => setIsReplyFocused(true)} onBlur={() => setIsReplyFocused(false)} onSubmitEditing={() => void sendStoryReply()} />
+                      {storyReply.trim() ? (
+                        <Pressable onPress={(event) => { stopEventPropagation(event); void sendStoryReply(); }} hitSlop={6} accessibilityRole="button" accessibilityLabel="Enviar respuesta" style={{ width: 36, height: 36, borderRadius: 18, alignItems: "center", justifyContent: "center", backgroundColor: colors.primary }}>
+                          <IconSymbol name="paperplane.fill" size={16} color="#FFFFFF" />
+                        </Pressable>
+                      ) : (
+                        <View style={{ flexDirection: "row", alignItems: "center", gap: 1 }}>
+                          {["😍", "😂", "😮"].map((emoji) => <Pressable key={emoji} onPress={(event) => { stopEventPropagation(event); void sendQuickReaction(emoji); }} hitSlop={5} accessibilityRole="button" accessibilityLabel={`Reaccionar ${emoji}`} style={{ padding: 5 }}><Text style={{ fontSize: 19 }}>{emoji}</Text></Pressable>)}
+                        </View>
+                      )}
+                    </View>
+                    <Pressable onPress={(event) => { stopEventPropagation(event); void toggleReaction(activeStory.id, "❤️"); }} accessibilityRole="button" accessibilityLabel="Me gusta" style={{ width: 46, height: 46, borderRadius: 23, alignItems: "center", justifyContent: "center", backgroundColor: reactionByStory[activeStory.id] === "❤️" ? "#2F80ED" : "rgba(0,0,0,0.6)" }}>
+                      <IconSymbol name="heart.fill" size={21} color="#FFFFFF" />
+                    </Pressable>
+                  </View>
+                )}
+              </Animated.View>
+            </Animated.View>
+          </View>
         ) : null}
       </Modal>
 
+      {/* Quién vio el estado */}
       <Modal visible={showViewers} transparent animationType="slide" onRequestClose={closeViewers}>
         <View className="flex-1 justify-end">
           <Pressable accessibilityRole="button" accessibilityLabel="Cerrar vistas del Estado" onPress={closeViewers} style={{ flex: 1, backgroundColor: "rgba(0,0,0,0.7)" }} />
-          <View className="max-h-[70%] rounded-t-3xl p-6" style={{ backgroundColor: colors.surface }} onTouchStart={handleViewerSheetTouchStart} onTouchEnd={handleViewerSheetTouchEnd}>
-            <View className="mb-4 flex-row items-center justify-between">
-              <View>
-                <Text className="text-lg font-black text-foreground">Vistas del Estado</Text>
-                <Text className="text-xs text-muted">{viewers.length} persona{viewers.length === 1 ? "" : "s"} lo ha visto</Text>
+          <View className="max-h-[70%] rounded-t-3xl px-6 pb-6" style={{ backgroundColor: colors.surface }}>
+            <View onTouchStart={handleViewerSheetTouchStart} onTouchEnd={handleViewerSheetTouchEnd} style={{ paddingTop: 10 }}>
+              <View style={{ alignSelf: "center", width: 40, height: 4, borderRadius: 2, marginBottom: 12, backgroundColor: colors.border }} />
+              <View className="mb-3 flex-row items-center justify-between">
+                <View>
+                  <Text className="text-lg font-black text-foreground">Vistas del Estado</Text>
+                  <Text className="text-xs text-muted">{viewers.length} persona{viewers.length === 1 ? "" : "s"} lo ha visto</Text>
+                </View>
+                <Pressable onPress={(event) => { stopEventPropagation(event); closeViewers(); }} className="p-2" accessibilityRole="button" accessibilityLabel="Cerrar">
+                  <IconSymbol name="xmark" size={22} color={colors.muted} />
+                </Pressable>
               </View>
-              <Pressable onPress={(event) => { stopEventPropagation(event); closeViewers(); }} className="p-2">
-                <IconSymbol name="xmark" size={22} color={colors.muted} />
-              </Pressable>
             </View>
             <ScrollView showsVerticalScrollIndicator={false}>
               {viewers.length === 0 ? (
                 <Text className="py-8 text-center text-sm text-muted">Todavía nadie ha abierto este Estado.</Text>
-              ) : viewers.map((viewer) => (
-                <View key={viewer.viewer_id} className="mb-3 flex-row items-center gap-3 rounded-2xl border p-3" style={{ borderColor: colors.border }}>
-                  {viewer.avatar_url ? (
-                    <ExpoImage source={avatarSource(viewer.avatar_url)} style={{ width: 40, height: 40, borderRadius: 20 }} className="h-10 w-10 rounded-full" contentFit="cover" cachePolicy={AVATAR_CACHE_POLICY} />
+              ) : viewers.map((viewerRow) => (
+                <View key={viewerRow.viewer_id} className="mb-3 flex-row items-center gap-3 rounded-2xl border p-3" style={{ borderColor: colors.border }}>
+                  {viewerRow.avatar_url ? (
+                    <ExpoImage source={avatarSource(viewerRow.avatar_url)} style={{ width: 40, height: 40, borderRadius: 20 }} className="h-10 w-10 rounded-full" contentFit="cover" cachePolicy={AVATAR_CACHE_POLICY} />
                   ) : (
                     <View className="h-10 w-10 items-center justify-center rounded-full" style={{ backgroundColor: colors.primary }}>
-                      <Text className="font-bold text-white">{viewer.name[0]?.toUpperCase() ?? "?"}</Text>
+                      <Text className="font-bold text-white">{viewerRow.name[0]?.toUpperCase() ?? "?"}</Text>
                     </View>
                   )}
                   <View className="flex-1">
-                    <Text className="text-sm font-bold text-foreground">{viewer.name}</Text>
-                    <Text className="text-xs text-muted">{formatStoryAge(viewer.viewed_at)}</Text>
+                    <Text className="text-sm font-bold text-foreground">{viewerRow.name}</Text>
+                    <Text className="text-xs text-muted">{formatStoryAge(viewerRow.viewed_at, nowTick)}</Text>
                   </View>
-                  {viewer.emoji ? <Text style={{ fontSize: 20 }}>{viewer.emoji}</Text> : <IconSymbol name="checkmark.circle.fill" size={18} color={colors.success} />}
+                  {viewerRow.emoji ? <Text style={{ fontSize: 20 }}>{viewerRow.emoji}</Text> : <IconSymbol name="checkmark.circle.fill" size={18} color={colors.success} />}
                 </View>
               ))}
             </ScrollView>
           </View>
         </View>
       </Modal>
+
       {videoEditor ? (
         <StoryVideoEditor
           visible
