@@ -31,8 +31,10 @@ import {
   quickBrindarMessage,
   invokeNotificationAction,
   claimNotificationResponseKey,
-  deterministicClientMessageId,
-} from "@/lib/push-notifications";
+  deterministicClientMessageId,,
+  applyLocalOutboundChatMessage,
+  applyLocalMarkChatRead,
+  reportPushActionFailure} from "@/lib/push-notifications";
 import { PermissionsOnboarding } from "@/components/permissions-onboarding";
 import { OfflineBanner } from "@/components/offline-banner";
 import { StoryUploadQueueProvider } from "@/lib/story-upload-queue";
@@ -256,7 +258,12 @@ function AuthGate() {
         }
 
         if (response.actionIdentifier === "CHAT_MARK_READ") {
-          void invokeNotificationAction({ actionToken, action: "mark_read" });
+          const peerId = data.senderId || data.chatId;
+          if (peerId) void applyLocalMarkChatRead(user.id, peerId);
+          void (async () => {
+            const edge = await invokeNotificationAction({ actionToken, action: "mark_read", userId: user.id });
+            if (!edge.ok) await reportPushActionFailure(user.id, "mark_read", edge.reason ?? "failed");
+          })();
           void Notifications.dismissNotificationAsync(response.notification.request.identifier).catch(() => undefined);
           return;
         }
@@ -289,19 +296,35 @@ function AuthGate() {
         if (response.actionIdentifier === "CHAT_REPLY" && response.userText?.trim() && data.senderId) {
           const body = response.userText.trim();
           void (async () => {
+            const peerId = data.senderId!;
             const clientMessageId = deterministicClientMessageId(
               response.notification.request.identifier,
               response.actionIdentifier,
             );
+            await applyLocalOutboundChatMessage({ userId: user.id, peerId, body, clientMessageId });
             const edge = await invokeNotificationAction({
               actionToken,
               action: "reply",
               body,
               clientMessageId,
+              userId: user.id,
             });
-            const fallback = !edge.ok ? await sendDirectMessage(user.id, data.senderId!, body, clientMessageId) : null;
-            if (fallback?.error) return;
-            await prefetchNotificationChat(data.senderId!, user.id);
+            const fallback = !edge.ok ? await sendDirectMessage(user.id, peerId, body, clientMessageId) : null;
+            if (fallback?.error) {
+              await reportPushActionFailure(user.id, "CHAT_REPLY", fallback.error.message ?? "send failed");
+              return;
+            }
+            if (fallback?.data) {
+              await applyLocalOutboundChatMessage({
+                userId: user.id,
+                peerId,
+                body,
+                clientMessageId,
+                messageId: fallback.data.id,
+                createdAt: fallback.data.created_at,
+              });
+            }
+            await prefetchNotificationChat(peerId, user.id);
             await Notifications.dismissNotificationAsync(response.notification.request.identifier).catch(() => undefined);
           })();
         }
@@ -309,13 +332,34 @@ function AuthGate() {
         const quickMessage = quickBrindarMessage(response.actionIdentifier);
         if (data.senderId && quickMessage) {
           void (async () => {
+            const peerId = data.senderId!;
+            const clientMessageId = deterministicClientMessageId(
+              response.notification.request.identifier,
+              response.actionIdentifier,
+            );
+            await applyLocalOutboundChatMessage({ userId: user.id, peerId, body: quickMessage, clientMessageId });
             const edge = await invokeNotificationAction({
               actionToken,
               action: "brindar_reply",
               body: quickMessage,
+              clientMessageId,
+              userId: user.id,
             });
-            const fallback = !edge.ok ? await sendDirectMessage(user.id, data.senderId!, quickMessage) : null;
-            if (fallback?.error) return;
+            const fallback = !edge.ok ? await sendDirectMessage(user.id, peerId, quickMessage, clientMessageId) : null;
+            if (fallback?.error) {
+              await reportPushActionFailure(user.id, "brindar_reply", fallback.error.message ?? "send failed");
+              return;
+            }
+            if (fallback?.data) {
+              await applyLocalOutboundChatMessage({
+                userId: user.id,
+                peerId,
+                body: quickMessage,
+                clientMessageId,
+                messageId: fallback.data.id,
+                createdAt: fallback.data.created_at,
+              });
+            }
             await Notifications.dismissNotificationAsync(response.notification.request.identifier).catch(() => undefined);
           })();
         }

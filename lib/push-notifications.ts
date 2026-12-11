@@ -82,11 +82,19 @@ export async function clearPushTokenForLogout() {
 
 export type PushDiagnostic = {
   ok: boolean;
-  stage: "permission" | "expo_token" | "auth" | "supabase" | "saved" | "native";
+  stage: "permission" | "expo_token" | "auth" | "supabase" | "saved" | "native" | "action" | "reply";
   message: string;
   timestamp: string;
   platform: string;
 };
+
+export async function reportPushActionFailure(
+  userId: string | null | undefined,
+  action: string,
+  message: string,
+) {
+  await savePushDiagnostic(userId, { ok: false, stage: "action", message: `${action}: ${message}` });
+}
 
 async function savePushDiagnostic(userId: string | null | undefined, diagnostic: Omit<PushDiagnostic, "timestamp" | "platform">) {
   try {
@@ -331,15 +339,21 @@ export async function registerPushNotifications(userId: string, options?: { forc
       const raw = await AsyncStorage.getItem(`${PUSH_LAST_REGISTER_KEY}:${userId}`);
       const last = raw ? Number(raw) : 0;
       if (Number.isFinite(last) && Date.now() - last < PUSH_REGISTER_MIN_INTERVAL_MS) {
-        return null;
+        const diag = await getPushRegistrationDiagnostic(userId);
+        if (diag?.ok && diag.stage === "saved") {
+          return null;
+        }
       }
     } catch { /* ignore */ }
   }
   const token = await registerForPushNotificationsAsync(userId);
   if (token && userId) {
-    try {
-      await AsyncStorage.setItem(`${PUSH_LAST_REGISTER_KEY}:${userId}`, String(Date.now()));
-    } catch { /* ignore */ }
+    const diag = await getPushRegistrationDiagnostic(userId);
+    if (diag?.ok && diag.stage === "saved") {
+      try {
+        await AsyncStorage.setItem(`${PUSH_LAST_REGISTER_KEY}:${userId}`, String(Date.now()));
+      } catch { /* ignore */ }
+    }
   }
   return token;
 }
@@ -377,14 +391,26 @@ function newClientMessageId() {
 }
 
 export async function sendDirectMessage(senderId: string, recipientId: string, body: string, clientMessageId?: string) {
-  const { error } = await supabase.from("direct_messages").insert({
-    sender_id: senderId,
-    recipient_id: recipientId,
-    body,
-    client_message_id: clientMessageId || newClientMessageId(),
-  });
-  if (error && error.code !== "23505") console.warn("Could not send notification reply:", error.message);
-  return { error: error && error.code !== "23505" ? error : null };
+  const cid = clientMessageId || newClientMessageId();
+  const { data, error } = await supabase
+    .from("direct_messages")
+    .insert({
+      sender_id: senderId,
+      recipient_id: recipientId,
+      body,
+      client_message_id: cid,
+    })
+    .select("id, sender_id, recipient_id, body, created_at, read_at, client_message_id")
+    .maybeSingle();
+  if (error && error.code !== "23505") {
+    console.warn("Could not send notification reply:", error.message);
+    await savePushDiagnostic(senderId, { ok: false, stage: "reply", message: `sendDirectMessage: ${error.message}` });
+  }
+  return {
+    error: error && error.code !== "23505" ? error : null,
+    data: data ?? null,
+    clientMessageId: cid,
+  };
 }
 
 export async function invokeNotificationAction(params: {
@@ -392,21 +418,24 @@ export async function invokeNotificationAction(params: {
   action: "reply" | "mark_read" | "friend_accept" | "friend_reject" | "brindar_reply";
   body?: string;
   clientMessageId?: string;
+  userId?: string | null;
 }) {
   if (!params.actionToken) return { ok: false as const, reason: "no_token" as const };
+  const clientMessageId = params.clientMessageId ?? newClientMessageId();
   const { data, error } = await supabase.functions.invoke("notification-action", {
     body: {
       actionToken: params.actionToken,
       action: params.action,
       body: params.body ?? "",
-      clientMessageId: params.clientMessageId ?? newClientMessageId(),
+      clientMessageId,
     },
   });
   if (error) {
     console.warn("notification-action failed:", error.message);
-    return { ok: false as const, reason: "invoke_error" as const, error };
+    await savePushDiagnostic(params.userId, { ok: false, stage: "action", message: `${params.action}: ${error.message}` });
+    return { ok: false as const, reason: "invoke_error" as const, error, clientMessageId };
   }
-  return { ok: true as const, data };
+  return { ok: true as const, data, clientMessageId };
 }
 
 export function quickBrindarMessage(identifier: string) {
@@ -422,4 +451,58 @@ export function reactionFromNotificationAction(identifier: string) {
     REACTION_CHEERS: "🍻",
     REACTION_HEART: "❤️",
   } as Record<string, string>)[identifier] ?? null;
+}
+
+export async function applyLocalOutboundChatMessage(params: {
+  userId: string;
+  peerId: string;
+  body: string;
+  clientMessageId: string;
+  messageId?: string | null;
+  createdAt?: string | null;
+}) {
+  try {
+    const { hydrateChatStore, getCachedMessagesSync, setCachedConversation, mergeCachedMessage, getCachedInbox, setCachedInbox } =
+      await import("@/lib/chat-store");
+    const { upsertInboxConversation } = await import("@/lib/chat-inbox");
+    await hydrateChatStore(params.userId);
+    const created_at = params.createdAt ?? new Date().toISOString();
+    const message = {
+      id: params.messageId || params.clientMessageId,
+      sender_id: params.userId,
+      recipient_id: params.peerId,
+      body: params.body,
+      created_at,
+      read_at: null as string | null,
+      client_message_id: params.clientMessageId,
+      pending: !params.messageId,
+    };
+    setCachedConversation(params.peerId, mergeCachedMessage(getCachedMessagesSync(params.peerId), message));
+    setCachedInbox(
+      upsertInboxConversation(
+        getCachedInbox(),
+        {
+          id: message.id,
+          sender_id: params.userId,
+          recipient_id: params.peerId,
+          body: params.body,
+          created_at,
+          read_at: null,
+        },
+        params.userId,
+      ),
+    );
+  } catch (error) {
+    console.warn("[push] applyLocalOutboundChatMessage:", error instanceof Error ? error.message : error);
+  }
+}
+
+export async function applyLocalMarkChatRead(userId: string, peerId: string) {
+  try {
+    const { hydrateChatStore, markInboxConversationRead } = await import("@/lib/chat-store");
+    await hydrateChatStore(userId);
+    markInboxConversationRead(peerId);
+  } catch (error) {
+    console.warn("[push] applyLocalMarkChatRead:", error instanceof Error ? error.message : error);
+  }
 }
