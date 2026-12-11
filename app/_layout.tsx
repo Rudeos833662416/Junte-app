@@ -31,10 +31,11 @@ import {
   quickBrindarMessage,
   invokeNotificationAction,
   claimNotificationResponseKey,
-  deterministicClientMessageId,,
+  deterministicClientMessageId,
   applyLocalOutboundChatMessage,
   applyLocalMarkChatRead,
-  reportPushActionFailure} from "@/lib/push-notifications";
+  reportPushActionFailure,
+} from "@/lib/push-notifications";
 import { PermissionsOnboarding } from "@/components/permissions-onboarding";
 import { OfflineBanner } from "@/components/offline-banner";
 import { StoryUploadQueueProvider } from "@/lib/story-upload-queue";
