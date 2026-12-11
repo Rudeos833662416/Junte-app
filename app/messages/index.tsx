@@ -1,12 +1,25 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ActivityIndicator, FlatList, Pressable, Text, View } from "react-native";
+import {
+  ActivityIndicator,
+  FlatList,
+  Pressable,
+  RefreshControl,
+  Text,
+  View,
+} from "react-native";
 import { Image } from "expo-image";
 import { router, useFocusEffect } from "expo-router";
 import { ScreenContainer } from "@/components/screen-container";
 import { useAuth } from "@/hooks/use-auth";
 import { useColors } from "@/hooks/use-colors";
 import { supabase } from "@/lib/supabase";
-import { getCachedInbox, getDraft, hydrateChatStore, setCachedInbox, type CachedConversation } from "@/lib/chat-store";
+import {
+  getCachedInbox,
+  getDraft,
+  hydrateChatStore,
+  setCachedInbox,
+  type CachedConversation,
+} from "@/lib/chat-store";
 import { createRealtimeDeduper, createRealtimeManager } from "@/lib/realtime-manager";
 import { upsertInboxConversation, type InboxMessage } from "@/lib/chat-inbox";
 import { AVATAR_CACHE_POLICY, avatarSource } from "@/lib/avatar-cache";
@@ -22,81 +35,181 @@ type InboxRpcRow = {
   unread_count: number;
 };
 
+function sortByLastAtDesc(list: Conversation[]): Conversation[] {
+  return [...list].sort(
+    (a, b) => new Date(b.lastAt).getTime() - new Date(a.lastAt).getTime(),
+  );
+}
+
 export default function MessagesInboxScreen({ embedded = false }: { embedded?: boolean }) {
   const colors = useColors();
   const { user } = useAuth({ autoFetch: true });
-  const [items, setItems] = useState<Conversation[]>(() => getCachedInbox());
+  const userId = user?.id;
+
+  const [items, setItems] = useState<Conversation[]>(() => sortByLastAtDesc(getCachedInbox()));
   const [loading, setLoading] = useState(() => getCachedInbox().length === 0);
+  const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    if (!user) return;
-    if (getCachedInbox().length === 0) setLoading(true);
-    setLoadError(null);
-    try {
-      const { data, error } = await supabase.rpc("get_inbox", { p_limit: 20 });
-      if (error) throw error;
+  const load = useCallback(
+    async (isPullToRefresh = false) => {
+      if (!userId) return;
+      const hasLocal = getCachedInbox().length > 0;
+      if (isPullToRefresh) {
+        setRefreshing(true);
+      } else if (!hasLocal) {
+        setLoading(true);
+      }
+      setLoadError(null);
 
-      const list = ((data ?? []) as InboxRpcRow[]).map((row) => ({
-        otherId: row.other_id,
-        name: row.other_name?.trim() || "Chat",
-        avatarUrl: row.other_avatar_url || null,
-        lastBody: row.last_body,
-        lastAt: row.last_created_at,
-        unread: row.unread_count,
-      } satisfies Conversation));
-      setCachedInbox(list);
-      setItems(list);
-    } catch (err) {
-      console.warn("Inbox load failed:", err);
-      setLoadError("No se pudo actualizar tus mensajes. Conservamos las conversaciones anteriores; inténtalo de nuevo.");
-    } finally {
-      setLoading(false);
-    }
-  }, [user]);
+      try {
+        const { data, error } = await supabase.rpc("get_inbox", { p_limit: 20 });
+        if (error) throw error;
+
+        const incoming = ((data ?? []) as InboxRpcRow[]).map(
+          (row) =>
+            ({
+              otherId: row.other_id,
+              name: row.other_name?.trim() || "Chat",
+              avatarUrl: row.other_avatar_url || null,
+              lastBody: row.last_body,
+              lastAt: row.last_created_at,
+              unread: row.unread_count,
+            }) satisfies Conversation,
+        );
+
+        // Merge conservando mensajes locales más recientes si llegaron por Realtime
+        const current = getCachedInbox();
+        const mergedMap = new Map<string, Conversation>();
+        for (const conv of current) {
+          mergedMap.set(conv.otherId, conv);
+        }
+        for (const conv of incoming) {
+          const existing = mergedMap.get(conv.otherId);
+          if (!existing) {
+            mergedMap.set(conv.otherId, conv);
+          } else {
+            const existingTime = new Date(existing.lastAt).getTime();
+            const incomingTime = new Date(conv.lastAt).getTime();
+            mergedMap.set(
+              conv.otherId,
+              existingTime > incomingTime
+                ? { ...conv, lastBody: existing.lastBody, lastAt: existing.lastAt }
+                : conv,
+            );
+          }
+        }
+
+        const next = sortByLastAtDesc(Array.from(mergedMap.values()));
+        setCachedInbox(next);
+        setItems(next);
+      } catch (err) {
+        console.warn("Inbox load failed:", err);
+        setLoadError(
+          "No se pudo actualizar tus mensajes. Conservamos las conversaciones anteriores; inténtalo de nuevo.",
+        );
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [userId],
+  );
 
   useFocusEffect(
     useCallback(() => {
+      if (!userId) return;
       let cancelled = false;
       void (async () => {
-        if (user?.id) await hydrateChatStore(user.id);
-        if (!cancelled) {
-          setItems(getCachedInbox());
-          await load();
-        }
+        await hydrateChatStore(userId);
+        if (cancelled) return;
+        const cached = sortByLastAtDesc(getCachedInbox());
+        setItems(cached);
+        if (cached.length > 0) setLoading(false);
+        await load(false);
       })();
-      return () => { cancelled = true; };
-    }, [load, user?.id]),
+      return () => {
+        cancelled = true;
+      };
+    }, [load, userId]),
   );
 
   useEffect(() => {
-    if (!user) return;
-    const manager = createRealtimeManager(`messages-inbox:${user.id}`);
-    const handleMessage = createRealtimeDeduper<InboxMessage>((message) => {
-      void (async () => {
-        const current = getCachedInbox();
-        const otherId = message.sender_id === user.id ? message.recipient_id : message.sender_id;
-        const existing = current.find((item) => item.otherId === otherId);
-        let profile: { name?: string | null; avatarUrl?: string | null } | undefined;
-        if (!existing) {
-          const { data } = await supabase.from("public_profiles").select("name, avatar_url").eq("id", otherId).maybeSingle();
-          profile = { name: data?.name, avatarUrl: data?.avatar_url };
-        }
-        const next = upsertInboxConversation(current, message, user.id, profile);
-        setCachedInbox(next);
-        setItems(next);
-      })();
-    }, (message) => `message:${message.id}`);
+    if (!userId) return;
+    let active = true;
+    const manager = createRealtimeManager(`messages-inbox:${userId}`);
+
+    const handleMessage = createRealtimeDeduper<InboxMessage>(
+      (message) => {
+        void (async () => {
+          const current = getCachedInbox();
+          const otherId = message.sender_id === userId ? message.recipient_id : message.sender_id;
+          const existing = current.find((item) => item.otherId === otherId);
+
+          let profile: { name?: string | null; avatarUrl?: string | null } | undefined;
+          if (!existing) {
+            const { data } = await supabase
+              .from("public_profiles")
+              .select("name, avatar_url")
+              .eq("id", otherId)
+              .maybeSingle();
+            if (!active) return;
+            profile = { name: data?.name, avatarUrl: data?.avatar_url };
+          }
+
+          if (!active) return;
+          const upserted = upsertInboxConversation(current, message, userId, profile);
+          const next = sortByLastAtDesc(upserted);
+          setCachedInbox(next);
+          setItems(next);
+        })();
+      },
+      (message) => `message:${message.id}`,
+    );
+
     const onPayload = (payload: { new?: Record<string, unknown> }) => {
       const row = payload.new as InboxMessage | undefined;
       if (row?.id) handleMessage(row);
     };
 
-    manager.onPostgresChanges({ event: "INSERT", schema: "public", table: "direct_messages", filter: `recipient_id=eq.${user.id}` }, onPayload);
-    manager.onPostgresChanges({ event: "INSERT", schema: "public", table: "direct_messages", filter: `sender_id=eq.${user.id}` }, onPayload);
+    manager.onPostgresChanges(
+      {
+        event: "INSERT",
+        schema: "public",
+        table: "direct_messages",
+        filter: `recipient_id=eq.${userId}`,
+      },
+      onPayload,
+    );
+    manager.onPostgresChanges(
+      {
+        event: "INSERT",
+        schema: "public",
+        table: "direct_messages",
+        filter: `sender_id=eq.${userId}`,
+      },
+      onPayload,
+    );
+
     void manager.subscribe();
-    return () => { void manager.unsubscribe(); };
-  }, [user]);
+    return () => {
+      active = false;
+      void manager.unsubscribe();
+    };
+  }, [userId]);
+
+  const handleOpenConversation = useCallback((item: Conversation) => {
+    const updated = getCachedInbox().map((conv) =>
+      conv.otherId === item.otherId ? { ...conv, unread: 0 } : conv,
+    );
+    setCachedInbox(updated);
+    setItems(updated);
+
+    router.push({
+      pathname: "/chat/[id]",
+      params: { id: item.otherId, name: item.name, avatarUrl: item.avatarUrl ?? "" },
+    });
+  }, []);
 
   const empty = useMemo(
     () => (
@@ -112,14 +225,22 @@ export default function MessagesInboxScreen({ embedded = false }: { embedded?: b
 
   return (
     <ScreenContainer className={embedded ? "flex-1" : "p-5"}>
-      {!embedded ? <View className="mb-4 flex-row items-center gap-3">
-        <Pressable onPress={() => router.back()} accessibilityRole="button" accessibilityLabel="Volver">
-          <Text className="text-2xl" style={{ color: colors.primary }}>
-            ‹
-          </Text>
-        </Pressable>
-        <Text className="text-2xl font-bold text-foreground">Mensajes</Text>
-      </View> : null}
+      {!embedded ? (
+        <View className="mb-4 flex-row items-center gap-3">
+          <Pressable
+            onPress={() => router.back()}
+            hitSlop={12}
+            accessibilityRole="button"
+            accessibilityLabel="Volver"
+            style={{ minWidth: 44, minHeight: 44, justifyContent: "center" }}
+          >
+            <Text className="text-2xl" style={{ color: colors.primary }}>
+              ‹
+            </Text>
+          </Pressable>
+          <Text className="text-2xl font-bold text-foreground">Mensajes</Text>
+        </View>
+      ) : null}
 
       {loading ? (
         <View className="flex-1 items-center justify-center">
@@ -127,95 +248,140 @@ export default function MessagesInboxScreen({ embedded = false }: { embedded?: b
         </View>
       ) : (
         <>
-        {loadError ? <View className="mb-3 rounded-xl border p-3" style={{ borderColor: `${colors.error}66`, backgroundColor: `${colors.error}12` }}><Text className="text-sm text-foreground">{loadError}</Text><Pressable onPress={() => void load()} accessibilityRole="button" accessibilityLabel="Reintentar actualizar mensajes" style={{ minHeight: 44, justifyContent: "center" }}><Text className="font-bold" style={{ color: colors.primary }}>Reintentar</Text></Pressable></View> : null}
-        <FlatList
-          data={items}
-          keyExtractor={(item) => item.otherId}
-          ListEmptyComponent={empty}
-          contentContainerStyle={{ flexGrow: 1, paddingBottom: 24 }}
-          renderItem={({ item }) => {
-            const draft = getDraft(item.otherId);
-            return <Pressable
-              onPress={() => router.push({
-                pathname: "/chat/[id]",
-                params: { id: item.otherId, name: item.name, avatarUrl: item.avatarUrl ?? "" },
-              })}
-              style={({ pressed }) => ({
-                borderRadius: 16,
-                borderWidth: 1,
-                borderColor: colors.border,
-                backgroundColor: colors.surface,
-                paddingHorizontal: 14,
-                paddingVertical: 12,
-                marginBottom: 10,
-                opacity: pressed ? 0.75 : 1,
-              })}
+          {loadError ? (
+            <View
+              className="mb-3 rounded-xl border p-3"
+              style={{
+                borderColor: `${colors.error}66`,
+                backgroundColor: `${colors.error}12`,
+              }}
             >
-              <View className="flex-row items-center gap-3">
-                <View
-                  style={{
-                    width: 44,
-                    height: 44,
-                    borderRadius: 22,
-                    backgroundColor: colors.border,
-                    alignItems: "center",
-                    justifyContent: "center",
-                    overflow: "hidden",
-                  }}
-                >
-                  {item.avatarUrl ? (
-                    <Image
-                      source={avatarSource(item.avatarUrl)}
-                      style={{ width: 44, height: 44 }}
-                      contentFit="cover"
-                      cachePolicy={AVATAR_CACHE_POLICY}
-                      transition={0}
-                      recyclingKey={item.otherId}
-                    />
-                  ) : (
-                    <Text className="text-sm font-bold text-foreground">
-                      {(item.name || "?").slice(0, 1).toUpperCase()}
-                    </Text>
-                  )}
-                </View>
-                <View className="flex-1">
-              <View className="flex-row items-center justify-between">
-                <Text className="text-base font-bold text-foreground">{item.name}</Text>
-                <Text className="text-xs text-muted">
-                  {new Date(item.lastAt).toLocaleString([], {
-                    day: "2-digit",
-                    month: "short",
-                    hour: "2-digit",
-                    minute: "2-digit",
+              <Text className="text-sm text-foreground">{loadError}</Text>
+              <Pressable
+                onPress={() => void load(false)}
+                accessibilityRole="button"
+                accessibilityLabel="Reintentar actualizar mensajes"
+                style={{ minHeight: 44, justifyContent: "center" }}
+              >
+                <Text className="font-bold" style={{ color: colors.primary }}>
+                  Reintentar
+                </Text>
+              </Pressable>
+            </View>
+          ) : null}
+
+          <FlatList
+            data={items}
+            keyExtractor={(item) => item.otherId}
+            ListEmptyComponent={empty}
+            contentContainerStyle={{ flexGrow: 1, paddingBottom: 24 }}
+            refreshControl={
+              <RefreshControl
+                refreshing={refreshing}
+                onRefresh={() => void load(true)}
+                tintColor={colors.primary}
+                colors={[colors.primary]}
+              />
+            }
+            renderItem={({ item }) => {
+              const draft = getDraft(item.otherId);
+              const previewText = draft ? `Borrador: ${draft}` : item.lastBody;
+              const formattedDate = new Date(item.lastAt).toLocaleString([], {
+                day: "2-digit",
+                month: "short",
+                hour: "2-digit",
+                minute: "2-digit",
+              });
+
+              return (
+                <Pressable
+                  onPress={() => handleOpenConversation(item)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Conversación con ${item.name}. ${previewText}. ${
+                    item.unread > 0 ? `${item.unread} no leídos.` : ""
+                  }`}
+                  style={({ pressed }) => ({
+                    borderRadius: 16,
+                    borderWidth: 1,
+                    borderColor: colors.border,
+                    backgroundColor: colors.surface,
+                    paddingHorizontal: 14,
+                    paddingVertical: 12,
+                    marginBottom: 10,
+                    opacity: pressed ? 0.75 : 1,
                   })}
-                </Text>
-              </View>
-              <View className="mt-1 flex-row items-center justify-between gap-2">
-                <Text className="flex-1 text-sm" style={{ color: draft ? colors.primary : colors.muted }} numberOfLines={1}>
-                  {draft ? `Borrador: ${draft}` : item.lastBody}
-                </Text>
-                {item.unread > 0 ? (
-                  <View
-                    style={{
-                      minWidth: 22,
-                      height: 22,
-                      borderRadius: 11,
-                      backgroundColor: colors.primary,
-                      alignItems: "center",
-                      justifyContent: "center",
-                      paddingHorizontal: 6,
-                    }}
-                  >
-                    <Text style={{ color: colors.background, fontSize: 11, fontWeight: "700" }}>
-                      {item.unread > 99 ? "99+" : item.unread}
-                    </Text>
+                >
+                  <View className="flex-row items-center gap-3">
+                    <View
+                      style={{
+                        width: 44,
+                        height: 44,
+                        borderRadius: 22,
+                        backgroundColor: colors.border,
+                        alignItems: "center",
+                        justifyContent: "center",
+                        overflow: "hidden",
+                      }}
+                    >
+                      {item.avatarUrl ? (
+                        <Image
+                          source={avatarSource(item.avatarUrl)}
+                          style={{ width: 44, height: 44 }}
+                          contentFit="cover"
+                          cachePolicy={AVATAR_CACHE_POLICY}
+                          transition={0}
+                          recyclingKey={item.otherId}
+                        />
+                      ) : (
+                        <Text className="text-sm font-bold text-foreground">
+                          {(item.name || "?").slice(0, 1).toUpperCase()}
+                        </Text>
+                      )}
+                    </View>
+
+                    <View className="flex-1">
+                      <View className="flex-row items-center justify-between">
+                        <Text className="text-base font-bold text-foreground">{item.name}</Text>
+                        <Text className="text-xs text-muted">{formattedDate}</Text>
+                      </View>
+
+                      <View className="mt-1 flex-row items-center justify-between gap-2">
+                        <Text
+                          className="flex-1 text-sm"
+                          style={{ color: draft ? colors.primary : colors.muted }}
+                          numberOfLines={1}
+                        >
+                          {previewText}
+                        </Text>
+                        {item.unread > 0 ? (
+                          <View
+                            style={{
+                              minWidth: 22,
+                              height: 22,
+                              borderRadius: 11,
+                              backgroundColor: colors.primary,
+                              alignItems: "center",
+                              justifyContent: "center",
+                              paddingHorizontal: 6,
+                            }}
+                          >
+                            <Text
+                              style={{
+                                color: colors.background,
+                                fontSize: 11,
+                                fontWeight: "700",
+                              }}
+                            >
+                              {item.unread > 99 ? "99+" : item.unread}
+                            </Text>
+                          </View>
+                        ) : null}
+                      </View>
+                    </View>
                   </View>
-                ) : null}
-              </View>
-                </View>
-              </View>
-            </Pressable>;
-          }}
+                </Pressable>
+              );
+            }}
           />
         </>
       )}

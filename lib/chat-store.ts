@@ -10,6 +10,7 @@ export type CachedChatMessage = {
   body: string;
   created_at: string;
   read_at: string | null;
+  updated_at?: string | null;
   delivered_at?: string | null;
   client_message_id?: string | null;
   pending?: boolean;
@@ -58,6 +59,8 @@ const PERSIST_DEBOUNCE_MS = 600;
 
 let activeScope: string | null = null;
 let hydrationGeneration = 0;
+let hydratePromise: Promise<void> | null = null;
+let hydratedScope: string | null = null;
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 let inboxCache: CachedConversation[] = [];
 const conversationCache = new Map<string, CachedChatMessage[]>();
@@ -179,57 +182,86 @@ function ensureAppStateFlush() {
 
 export async function hydrateChatStore(scope: string) {
   ensureAppStateFlush();
-  if (activeScope === scope && (inboxCache.length > 0 || conversationCache.size > 0 || draftsByPeerId.size > 0)) {
+  if (activeScope === scope && hydratedScope === scope) {
     return;
   }
-  const generation = ++hydrationGeneration;
-  activeScope = scope;
-  inboxCache = [];
-  conversationCache.clear();
-  draftsByPeerId.clear();
-  hydratedPeers.clear();
-  dirtyPeers.clear();
-  inboxDirty = false;
-  draftsDirty = false;
-  await migrateLegacyIfNeeded(scope);
-  if (generation !== hydrationGeneration || activeScope !== scope) return;
-  try {
-    const [inboxRaw, draftsRaw] = await Promise.all([
-      AsyncStorage.getItem(inboxKey(scope)),
-      AsyncStorage.getItem(draftsKey(scope)),
-    ]);
-    if (generation !== hydrationGeneration || activeScope !== scope) return;
-    if (inboxRaw) {
-      const parsed = JSON.parse(inboxRaw) as unknown;
-      inboxCache = Array.isArray(parsed) ? (parsed as CachedConversation[]) : [];
-    }
-    if (draftsRaw) {
-      const parsed = JSON.parse(draftsRaw) as Record<string, string>;
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        for (const [peerId, draft] of Object.entries(parsed)) {
-          if (typeof draft === "string" && draft) draftsByPeerId.set(peerId, draft);
-        }
-      }
-    }
-    notifyInboxListeners();
-  } catch {
-    inboxCache = [];
+  if (activeScope === scope && hydratePromise) {
+    return hydratePromise;
   }
+  const generation = ++hydrationGeneration;
+  const previousScope = activeScope;
+  activeScope = scope;
+  if (previousScope !== scope) {
+    inboxCache = [];
+    conversationCache.clear();
+    draftsByPeerId.clear();
+    hydratedPeers.clear();
+    dirtyPeers.clear();
+    inboxDirty = false;
+    draftsDirty = false;
+    hydratedScope = null;
+  }
+
+  hydratePromise = (async () => {
+    try {
+      await migrateLegacyIfNeeded(scope);
+      if (generation !== hydrationGeneration || activeScope !== scope) return;
+      const [inboxRaw, draftsRaw] = await Promise.all([
+        AsyncStorage.getItem(inboxKey(scope)),
+        AsyncStorage.getItem(draftsKey(scope)),
+      ]);
+      if (generation !== hydrationGeneration || activeScope !== scope) return;
+      if (inboxRaw) {
+        try {
+          const parsed = JSON.parse(inboxRaw) as unknown;
+          if (Array.isArray(parsed)) inboxCache = parsed as CachedConversation[];
+        } catch { /* blob inválido */ }
+      }
+      if (draftsRaw) {
+        try {
+          const parsed = JSON.parse(draftsRaw) as Record<string, string>;
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            draftsByPeerId.clear();
+            for (const [peerId, draft] of Object.entries(parsed)) {
+              if (typeof draft === "string" && draft) draftsByPeerId.set(peerId, draft);
+            }
+          }
+        } catch { /* blob inválido */ }
+      }
+      hydratedScope = scope;
+      notifyInboxListeners();
+    } catch {
+      if (generation === hydrationGeneration && activeScope === scope) {
+        hydratedScope = scope;
+      }
+    } finally {
+      if (generation === hydrationGeneration) hydratePromise = null;
+    }
+  })();
+
+  return hydratePromise;
 }
 
 export async function hydrateConversation(scope: string, peerId: string) {
   if (!peerId) return;
   if (activeScope !== scope) await hydrateChatStore(scope);
   if (hydratedPeers.has(peerId) && conversationCache.has(peerId)) return;
+  const inMemory = conversationCache.get(peerId);
   try {
     const raw = await AsyncStorage.getItem(conversationKey(scope, peerId));
     if (activeScope !== scope) return;
     if (raw) {
       const parsed = JSON.parse(raw) as unknown;
-      const messages = Array.isArray(parsed)
+      const fromDisk = Array.isArray(parsed)
         ? expireStalePendingMessages(parsed as CachedChatMessage[]).slice(0, MAX_CACHED_MESSAGES)
         : [];
-      conversationCache.set(peerId, messages);
+      if (inMemory && inMemory.length > 0) {
+        let merged = inMemory;
+        for (const row of fromDisk) merged = mergeCachedMessage(merged, row);
+        conversationCache.set(peerId, merged.slice(0, MAX_CACHED_MESSAGES));
+      } else {
+        conversationCache.set(peerId, fromDisk);
+      }
     } else if (!conversationCache.has(peerId)) {
       conversationCache.set(peerId, []);
     }
@@ -304,19 +336,35 @@ export function setDraft(otherId: string, draft: string) {
   else draftsByPeerId.delete(otherId);
   draftsDirty = true;
   schedulePersist();
+  notifyInboxListeners();
 }
 
 export function clearDraft(otherId: string) {
   draftsByPeerId.delete(otherId);
   draftsDirty = true;
   schedulePersist();
+  notifyInboxListeners();
+}
+
+function mergeMessageFields(local: CachedChatMessage | undefined, incoming: CachedChatMessage): CachedChatMessage {
+  if (!local) return { ...incoming, pending: false };
+  return {
+    ...local,
+    ...incoming,
+    media_url: incoming.media_url ?? local.media_url,
+    audio_url: incoming.audio_url ?? local.audio_url,
+    reply_to_body: incoming.reply_to_body ?? local.reply_to_body,
+    reply_to_sender_id: incoming.reply_to_sender_id ?? local.reply_to_sender_id,
+    pending: false,
+    mutationStatus: incoming.mutationStatus ?? (incoming.pending ? local.mutationStatus : undefined),
+  };
 }
 
 export function mergeCachedMessage(messages: CachedChatMessage[], message: CachedChatMessage) {
   const byId = messages.findIndex((item) => item.id === message.id);
   if (byId >= 0) {
     const next = [...messages];
-    next[byId] = { ...message, pending: false };
+    next[byId] = mergeMessageFields(messages[byId], message);
     return next;
   }
   const byClientId = message.client_message_id
@@ -324,7 +372,7 @@ export function mergeCachedMessage(messages: CachedChatMessage[], message: Cache
     : -1;
   if (byClientId >= 0) {
     const next = [...messages];
-    next[byClientId] = { ...message, pending: false };
+    next[byClientId] = mergeMessageFields(messages[byClientId], message);
     return next;
   }
   return [message, ...messages].sort((a, b) => (a.created_at < b.created_at ? 1 : -1)).slice(0, MAX_CACHED_MESSAGES);
@@ -353,6 +401,7 @@ export function getNewestMessageTimestamp(messages: CachedChatMessage[]) {
   let newest = messages[0].created_at;
   for (const message of messages) {
     if (message.created_at > newest) newest = message.created_at;
+    if (message.updated_at && message.updated_at > newest) newest = message.updated_at;
   }
   return newest;
 }
@@ -366,6 +415,8 @@ export function clearChatStore() {
   inboxDirty = false;
   draftsDirty = false;
   activeScope = null;
+  hydratedScope = null;
+  hydratePromise = null;
   hydrationGeneration += 1;
   if (persistTimer) clearTimeout(persistTimer);
   persistTimer = null;
