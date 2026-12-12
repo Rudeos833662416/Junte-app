@@ -41,7 +41,7 @@ describe("venue map and profile contract", () => {
   it("keeps custom venue pins renderable on Android and exposes pull-to-refresh feedback", () => {
     expect(mapSource).toContain("trackVenueViews");
     expect(mapSource).toContain("setTrackVenueViews(false)");
-    expect(mapSource).toContain("onSelect={() => handleVenuePress(venue)}");
+    expect(mapSource).toContain("onPress={() => handleVenueMarkerPress(venue)}");
     expect(mapSource).toContain("PanResponder.create");
     expect(mapSource).toContain("onPanResponderRelease");
     expect(mapSource).toContain('.subscribe((status) =>');

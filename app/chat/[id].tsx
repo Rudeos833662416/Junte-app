@@ -47,14 +47,12 @@ import { StoryVideoEditor, type StoryVideoEditorResult } from "@/components/stor
 import { SwipeableMessageBubble } from "@/components/swipeable-message-bubble";
 import { VoiceRecordGestureButton } from "@/components/voice-record-gesture-button";
 import {
-  formatChatDateLabel,
   flushChatStorePersist,
   getCachedMessagesSync,
   getDraft,
   getNewestMessageTimestamp,
   hydrateChatStore,
   hydrateConversation,
-  isSameMessageGroup,
   markInboxConversationRead,
   mergeCachedMessage,
   setCachedConversation,
@@ -64,10 +62,11 @@ import {
 import { ChatComposerInput } from "@/components/chat-composer-input";
 import { ChatMessageRow } from "@/components/chat-message-row";
 import { ChatOfflineBanner } from "@/components/chat-offline-banner";
-import { downloadIntoCache, ensureCacheDir } from "@/lib/media-cache";
+import { downloadIntoCache } from "@/lib/media-cache";
 import { getChatMessageActionPolicy } from "@/lib/chat-message-actions-policy";
 import { AVATAR_CACHE_POLICY, avatarSource } from "@/lib/avatar-cache";
 import { subscribeNetworkState } from "@/lib/network-state";
+import type { ChatRowMessage } from "@/components/chat-message-row";
 
 const MAX_VOICE_DURATION_MS = 15 * 60 * 1000;
 
@@ -98,9 +97,25 @@ type Message = {
   location_payload?: { name?: string; address?: string; lat?: number; lng?: number; venue_id?: number | null } | null;
   trim_start_ms?: number | null;
   trim_end_ms?: number | null;
-  is_muted?: boolean;
+  is_muted?: boolean | null;
   overlay_text?: string | null;
 };
+
+type LocationPayload = NonNullable<Message["location_payload"]>;
+
+function toMessage(row: ChatRowMessage): Message {
+  const raw = row.location_payload;
+  const location_payload = raw && typeof raw === "object"
+    ? {
+        name: typeof (raw as { name?: unknown }).name === "string" ? (raw as { name: string }).name : undefined,
+        address: typeof (raw as { address?: unknown }).address === "string" ? (raw as { address: string }).address : undefined,
+        lat: typeof (raw as { lat?: unknown }).lat === "number" ? (raw as { lat: number }).lat : undefined,
+        lng: typeof (raw as { lng?: unknown }).lng === "number" ? (raw as { lng: number }).lng : undefined,
+        venue_id: typeof (raw as { venue_id?: unknown }).venue_id === "number" ? (raw as { venue_id: number }).venue_id : null,
+      } satisfies LocationPayload
+    : null;
+  return { ...row, location_payload };
+}
 
 async function withSignedAudioUrl(message: Message) {
   if (!message.audio_path) return message;
@@ -133,7 +148,7 @@ function newClientMessageId() {
 
 function countMessageReactions(reactions?: Record<string, string>) {
   const counts: Record<string, number> = {};
-  Object.values(reactions ?? {}).forEach((emoji) => { counts[emoji] = (counts[emoji] ?? 0) + 1; });
+  for (const emoji of Object.values(reactions ?? {})) counts[emoji] = (counts[emoji] ?? 0) + 1;
   return counts;
 }
 
@@ -181,8 +196,7 @@ export default function ChatScreen() {
   const [voiceSending, setVoiceSending] = useState(false);
   const [voiceLocked, setVoiceLocked] = useState(false);
   const [playingAudioPath, setPlayingAudioPath] = useState<string | null>(null);
-  const [voicePlaybackSpeed, setVoicePlaybackSpeed] = useState<1 | 1.5 | 2>(1);
-  const [voiceBarWidths, setVoiceBarWidths] = useState<Record<string, number>>({});
+  const voicePlaybackSpeed = 1;
   const [voiceUiActive, setVoiceUiActive] = useState(false);
   const micPermissionGrantedRef = useRef(false);
   const holdCancelledEarlyRef = useRef(false);
@@ -211,7 +225,6 @@ export default function ChatScreen() {
   const [viewer, setViewer] = useState<{ uri: string; kind: "image" | "video"; trimStartMs?: number | null; trimEndMs?: number | null; muted?: boolean; overlayText?: string | null } | null>(null);
   const [keyboardHeight, setKeyboardHeight] = useState(0);
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
-  const [unseenWhileUp, setUnseenWhileUp] = useState(0);
   const [isOffline, setIsOffline] = useState(false);
   const loadMessagesRef = useRef<() => Promise<void>>(async () => undefined);
   const listRef = useRef<FlatList<Message>>(null);
@@ -376,9 +389,9 @@ export default function ChatScreen() {
       const local = getCachedMessagesSync(otherId) as Message[];
       if (local.length > 0) {
         setMessages((current) => (current.length > 0 ? current : local));
-        setLoadError("Sin conexión. Mostramos los mensajes guardados en este dispositivo.");
+        setLoadError("No se pudo actualizar la conversación. Conservamos los mensajes anteriores en este dispositivo.");
       } else if (!hasCache) {
-        setLoadError("No se pudo cargar la conversación. Revisa la conexión e inténtalo de nuevo.");
+        setLoadError("No se pudo actualizar la conversación. Revisa la conexión e inténtalo de nuevo.");
       }
     } finally {
       setLoading(false);
@@ -413,7 +426,7 @@ export default function ChatScreen() {
   }, [otherId, textMutationQueue, user?.id]);
 
   useEffect(() => {
-    if (!user || !otherId) return;
+    if (!user?.id || !otherId) return;
     let wasOffline = false;
     void import("@/lib/network-state").then(({ getNetworkState }) => {
       void getNetworkState().then((state) => {
@@ -732,8 +745,9 @@ export default function ChatScreen() {
     }
     const previousReactions = message.reactions ?? {};
     const currentEmoji = previousReactions[user.id];
+    const previousCounts = countMessageReactions(previousReactions);
     const nextReactions = { ...previousReactions };
-    if (currentEmoji === emoji) delete nextReactions[user.id];
+    if (currentEmoji === emoji && previousCounts[emoji] >= 1) delete nextReactions[user.id];
     else nextReactions[user.id] = emoji;
     setMessages((current) => { const next = current.map((item) => item.id === message.id ? { ...item, reactions: nextReactions } : item); setCachedConversation(otherId, next); return next; });
     const { data, error } = await supabase.rpc("toggle_message_reaction", { p_message_id: message.id, p_emoji: emoji });
@@ -771,29 +785,7 @@ export default function ChatScreen() {
     ]).start();
   }, [replyPreviewOpacity, replyPreviewTranslateY, replyTarget]);
 
-  const cycleVoicePlaybackSpeed = () => {
-    const next: 1 | 1.5 | 2 = voicePlaybackSpeed === 1 ? 1.5 : voicePlaybackSpeed === 1.5 ? 2 : 1;
-    setVoicePlaybackSpeed(next);
-    try {
-      audioPlayer.setPlaybackRate(next);
-    } catch {
-      /* ignore */
-    }
-  };
-
-  const seekVoiceMessage = (message: Message, locationX: number, barWidth: number) => {
-    const key = message.audio_path ?? message.id;
-    if (playingAudioPath !== key || barWidth <= 0) return;
-    const totalSec = Number(audioPlayerStatus.duration ?? 0) || Math.max(1, (message.duration_ms ?? 1000) / 1000);
-    const ratio = Math.max(0, Math.min(1, locationX / barWidth));
-    try {
-      audioPlayer.seekTo(ratio * totalSec);
-    } catch {
-      /* ignore */
-    }
-  };
-
-  const playVoiceMessage = async (message: Message) => {
+  const playVoiceMessage = useCallback(async (message: Message) => {
     try {
       if (playingAudioPath === message.audio_path && audioPlayerStatus.playing) {
         try {
@@ -818,7 +810,7 @@ export default function ChatScreen() {
     } catch {
       /* SharedObject de expo-audio ya liberado o no listo */
     }
-  };
+  }, [audioPlayer, audioPlayerStatus.playing, playingAudioPath, voicePlaybackSpeed]);
 
   const formatVoiceTimer = (ms: number) => {
     const totalSec = Math.max(0, Math.floor(ms / 1000));
@@ -1172,7 +1164,7 @@ export default function ChatScreen() {
     if (item.kind === "image" || item.kind === "video") {
       return (
         <Pressable
-          onPress={() => item.media_url && setViewer({ uri: item.media_url, kind: item.kind === "video" ? "video" : "image", poster: item.media_url })}
+          onPress={() => item.media_url && setViewer({ uri: item.media_url, kind: item.kind === "video" ? "video" : "image" })}
           accessibilityRole="button"
           accessibilityLabel={item.kind === "video" ? "Abrir vídeo" : "Abrir imagen"}
         >
@@ -1272,7 +1264,7 @@ export default function ChatScreen() {
             {loadError ? (
               <View className="mb-3 rounded-xl border p-3" style={{ borderColor: `${colors.error}66`, backgroundColor: `${colors.error}12` }}>
                 <Text className="text-sm text-foreground">{loadError}</Text>
-                <Pressable onPress={() => void loadMessages()} accessibilityRole="button" accessibilityLabel="Reintentar" style={{ minHeight: 44, justifyContent: "center" }}>
+                <Pressable onPress={() => void loadMessages()} accessibilityRole="button" accessibilityLabel="Reintentar envío" style={{ minHeight: 44, justifyContent: "center" }}>
                   <Text className="font-bold" style={{ color: colors.primary }}>Reintentar</Text>
                 </Pressable>
               </View>
@@ -1306,10 +1298,10 @@ export default function ChatScreen() {
                       muted: colors.muted,
                       error: colors.error,
                     }}
-                    onReply={setReplyTarget}
-                    onLongPress={openMessageActions}
-                    onRetry={(row) => void retryTextMessage(row as Message)}
-                    renderBody={(row, isMine) => renderMessageBody(row as Message, isMine)}
+                    onReply={(row) => setReplyTarget(toMessage(row))}
+                    onLongPress={(row) => openMessageActions(toMessage(row))}
+                    onRetry={(row) => void retryTextMessage(toMessage(row))}
+                    renderBody={(row, isMine) => renderMessageBody(toMessage(row), isMine)}
                     Swipeable={SwipeableMessageBubble}
                     playbackHint={
                       (item.audio_path ?? item.id) === playingAudioPath

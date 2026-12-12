@@ -703,7 +703,7 @@ const styles = StyleSheet.create({
   venuesErrorText: { flex: 1, color: "#FFF7F5", fontSize: 12, fontWeight: "700" },
   venuesRetry: { minHeight: 44, justifyContent: "center", paddingHorizontal: 8 },
   venuesRetryText: { color: "#FFB39B", fontSize: 12, fontWeight: "900" },
-  pinHitbox: { width: 50, height: 54, alignItems: "center", justifyContent: "flex-start" },
+  pinHitbox: { width: 64, height: 54, alignItems: "center", justifyContent: "flex-start" },
   pinWrap: { width: 46, height: 54, alignItems: "center" },
   venuePin: { width: 38, height: 38, borderRadius: 19, alignItems: "center", justifyContent: "center", borderWidth: 3, borderColor: "#FFFFFF", shadowColor: "#000", shadowOpacity: 0.35, shadowRadius: 5, shadowOffset: { width: 0, height: 3 }, elevation: 7 },
   pinTail: { width: 0, height: 0, borderLeftWidth: 7, borderRightWidth: 7, borderTopWidth: 11, borderLeftColor: "transparent", borderRightColor: "transparent" },

@@ -220,18 +220,23 @@ function AuthGate() {
   useEffect(() => {
     if (!user || Platform.OS === "web") return;
     let disposed = false;
+    let registrationStarted = false;
     let responseSubscription: { remove: () => void } | null = null;
     let tokenSubscription: { remove: () => void } | null = null;
 
-    const registerPush = (force = false) => {
-      if (disposed) return;
-      void registerPushNotifications(user.id, { force }).catch((error) => {
+    const registerPush = () => {
+      if (disposed || registrationStarted) return;
+      registrationStarted = true;
+      void registerPushNotifications(user.id).catch((error) => {
         if (!disposed) console.warn("Push notifications unavailable:", error);
       });
     };
-    const registrationTimer = setTimeout(() => registerPush(false), 1500);
+    const registrationTimer = setTimeout(registerPush, 1500);
     const appStateSubscription = AppState.addEventListener("change", (nextState) => {
-      if (nextState === "active") registerPush(false);
+      if (nextState === "active") {
+        registrationStarted = false;
+        registerPush();
+      }
     });
 
     void import("expo-notifications").then((Notifications) => {
@@ -372,7 +377,8 @@ function AuthGate() {
       });
       if (typeof Notifications.addPushTokenListener === "function") {
         tokenSubscription = Notifications.addPushTokenListener(() => {
-          registerPush(true);
+          registrationStarted = false;
+          registerPush();
         });
       }
     }).catch(() => undefined);

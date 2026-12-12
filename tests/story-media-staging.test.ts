@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { createStoryMediaStaging, normalizeStoryMediaError, StoryMediaError, type StagingFileInfo, type StagingFs } from "../lib/story-media-staging";
+import { createStoryMediaStaging, normalizeStoryMediaError, StoryMediaError } from "../lib/story-media-staging";
+import type { StagingFileInfo, StagingFs } from "../lib/story-media-staging";
 
 function fakeFs(initial: Record<string, { size: number; mtime?: number }> = {}) {
   const files = new Map(Object.entries(initial));

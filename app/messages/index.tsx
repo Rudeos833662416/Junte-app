@@ -114,11 +114,11 @@ export default function MessagesInboxScreen({ embedded = false }: { embedded?: b
         if (cached.length > 0) {
           setItems(cached);
           setLoadError(
-            "Sin conexión o red inestable. Mostramos tus conversaciones guardadas.",
+            "No se pudo actualizar tus mensajes. Conservamos tus conversaciones guardadas.",
           );
         } else {
           setLoadError(
-            "No se pudo cargar tus mensajes. Revisa la conexión e inténtalo de nuevo.",
+            "No se pudo actualizar tus mensajes. Revisa la conexión e inténtalo de nuevo.",
           );
         }
       } finally {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { createStoryMediaStaging, type StagingFileInfo, type StagingFs } from "../lib/story-media-staging";
+import { createStoryMediaStaging } from "../lib/story-media-staging";
+import type { StagingFileInfo, StagingFs } from "../lib/story-media-staging";
 
 const DAY = 24 * 60 * 60 * 1000;
 function fakeFs(files: Record<string, { size: number; mtimeSec?: number | null }>) {

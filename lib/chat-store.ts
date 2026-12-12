@@ -1,5 +1,4 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { AppState, type AppStateStatus } from "react-native";
 
 export type ChatMessageKind = "text" | "story_reaction" | "story_reply" | "story_quick_reaction";
 
@@ -70,7 +69,6 @@ let inboxDirty = false;
 let draftsDirty = false;
 const hydratedPeers = new Set<string>();
 const inboxListeners = new Set<(items: CachedConversation[]) => void>();
-let appStateBound = false;
 
 function inboxKey(scope: string) {
   return `${INBOX_PREFIX}${scope}`;
@@ -172,16 +170,7 @@ export async function flushChatStorePersist() {
   await writePersistNow();
 }
 
-function ensureAppStateFlush() {
-  if (appStateBound) return;
-  appStateBound = true;
-  AppState.addEventListener("change", (next: AppStateStatus) => {
-    if (next === "background" || next === "inactive") void flushChatStorePersist();
-  });
-}
-
 export async function hydrateChatStore(scope: string) {
-  ensureAppStateFlush();
   if (activeScope === scope && hydratedScope === scope) {
     return;
   }
