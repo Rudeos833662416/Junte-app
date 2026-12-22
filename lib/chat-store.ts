@@ -32,6 +32,8 @@ export type CachedChatMessage = {
   reactions?: Record<string, string>;
 };
 
+export type InboxLastStatus = "sending" | "sent" | "delivered" | "read" | "failed";
+
 export type CachedConversation = {
   otherId: string;
   name: string;
@@ -39,6 +41,9 @@ export type CachedConversation = {
   lastBody: string;
   lastAt: string;
   unread: number;
+  lastMessageId?: string | null;
+  lastFromMe?: boolean;
+  lastStatus?: InboxLastStatus | null;
 };
 
 type LegacyPersistedChatStore = {

@@ -7,6 +7,7 @@ import {
   Text,
   View,
 } from "react-native";
+import MaterialIcons from "@expo/vector-icons/MaterialIcons";
 import { Image } from "expo-image";
 import { router, useFocusEffect } from "expo-router";
 import { ScreenContainer } from "@/components/screen-container";
@@ -24,7 +25,12 @@ import {
   type CachedConversation,
 } from "@/lib/chat-store";
 import { createRealtimeDeduper, createRealtimeManager } from "@/lib/realtime-manager";
-import { upsertInboxConversation, type InboxMessage } from "@/lib/chat-inbox";
+import {
+  applyInboxMessageStatusUpdate,
+  statusFromMessage,
+  upsertInboxConversation,
+  type InboxMessage,
+} from "@/lib/chat-inbox";
 import { AVATAR_CACHE_POLICY, avatarSource } from "@/lib/avatar-cache";
 
 type Conversation = CachedConversation;
@@ -33,10 +39,23 @@ type InboxRpcRow = {
   other_id: string;
   other_name: string | null;
   other_avatar_url: string | null;
+  last_message_id?: string | null;
   last_body: string;
   last_created_at: string;
+  last_sender_id?: string | null;
+  last_read_at?: string | null;
+  last_delivered_at?: string | null;
+  last_deleted_at?: string | null;
   unread_count: number;
 };
+
+function lastStatusFromRpc(row: InboxRpcRow, userId: string) {
+  const fromMe = Boolean(row.last_sender_id && row.last_sender_id === userId);
+  return statusFromMessage(
+    { read_at: row.last_read_at ?? null, delivered_at: row.last_delivered_at ?? null },
+    fromMe,
+  );
+}
 
 function sortByLastAtDesc(list: Conversation[]): Conversation[] {
   return [...list].sort(
@@ -70,17 +89,20 @@ export default function MessagesInboxScreen({ embedded = false }: { embedded?: b
         const { data, error } = await supabase.rpc("get_inbox", { p_limit: 20 });
         if (error) throw error;
 
-        const incoming = ((data ?? []) as InboxRpcRow[]).map(
-          (row) =>
-            ({
-              otherId: row.other_id,
-              name: row.other_name?.trim() || "Chat",
-              avatarUrl: row.other_avatar_url || null,
-              lastBody: row.last_body,
-              lastAt: row.last_created_at,
-              unread: row.unread_count,
-            }) satisfies Conversation,
-        );
+        const incoming = ((data ?? []) as InboxRpcRow[]).map((row) => {
+          const fromMe = Boolean(row.last_sender_id && row.last_sender_id === userId);
+          return {
+            otherId: row.other_id,
+            name: row.other_name?.trim() || "Chat",
+            avatarUrl: row.other_avatar_url || null,
+            lastBody: row.last_deleted_at ? "Mensaje eliminado" : row.last_body,
+            lastAt: row.last_created_at,
+            unread: row.unread_count,
+            lastMessageId: row.last_message_id ?? null,
+            lastFromMe: fromMe,
+            lastStatus: lastStatusFromRpc(row, userId),
+          } satisfies Conversation;
+        });
 
         // Merge conservando mensajes locales más recientes si llegaron por Realtime
         const current = getCachedInbox();
@@ -92,17 +114,37 @@ export default function MessagesInboxScreen({ embedded = false }: { embedded?: b
           const existing = mergedMap.get(conv.otherId);
           if (!existing) {
             mergedMap.set(conv.otherId, conv);
-          } else {
-            const existingTime = new Date(existing.lastAt).getTime();
-            const incomingTime = new Date(conv.lastAt).getTime();
-            let next = existingTime > incomingTime
-              ? { ...conv, lastBody: existing.lastBody, lastAt: existing.lastAt }
-              : conv;
-            if (existing.unread === 0 && next.unread > 0 && existingTime >= incomingTime) {
-              next = { ...next, unread: 0 };
-            }
-            mergedMap.set(conv.otherId, next);
+            continue;
           }
+          const existingTime = new Date(existing.lastAt).getTime();
+          const incomingTime = new Date(conv.lastAt).getTime();
+          let next: Conversation;
+          if (existingTime > incomingTime) {
+            next = {
+              ...conv,
+              lastBody: existing.lastBody,
+              lastAt: existing.lastAt,
+              lastMessageId: existing.lastMessageId ?? conv.lastMessageId,
+              lastFromMe: existing.lastFromMe ?? conv.lastFromMe,
+              lastStatus: existing.lastStatus ?? conv.lastStatus,
+            };
+          } else if (
+            existing.lastMessageId &&
+            conv.lastMessageId &&
+            existing.lastMessageId === conv.lastMessageId
+          ) {
+            next = {
+              ...conv,
+              lastStatus: conv.lastStatus ?? existing.lastStatus,
+              lastFromMe: conv.lastFromMe ?? existing.lastFromMe,
+            };
+          } else {
+            next = conv;
+          }
+          if (existing.unread === 0 && next.unread > 0 && existingTime >= incomingTime) {
+            next = { ...next, unread: 0 };
+          }
+          mergedMap.set(conv.otherId, next);
         }
 
         const next = sortByLastAtDesc(Array.from(mergedMap.values()));
@@ -216,6 +258,14 @@ export default function MessagesInboxScreen({ embedded = false }: { embedded?: b
       if (row?.id) handleMessage(row);
     };
 
+    const onUpdatePayload = (payload: { new?: Record<string, unknown> }) => {
+      const row = payload.new as InboxMessage | undefined;
+      if (!row?.id || !active) return;
+      const current = getCachedInbox();
+      const next = applyInboxMessageStatusUpdate(current, row, userId);
+      setCachedInbox(next);
+    };
+
     manager.onPostgresChanges(
       {
         event: "INSERT",
@@ -233,6 +283,24 @@ export default function MessagesInboxScreen({ embedded = false }: { embedded?: b
         filter: `sender_id=eq.${userId}`,
       },
       onPayload,
+    );
+    manager.onPostgresChanges(
+      {
+        event: "UPDATE",
+        schema: "public",
+        table: "direct_messages",
+        filter: `recipient_id=eq.${userId}`,
+      },
+      onUpdatePayload,
+    );
+    manager.onPostgresChanges(
+      {
+        event: "UPDATE",
+        schema: "public",
+        table: "direct_messages",
+        filter: `sender_id=eq.${userId}`,
+      },
+      onUpdatePayload,
     );
 
     void manager.subscribe();
@@ -390,13 +458,30 @@ export default function MessagesInboxScreen({ embedded = false }: { embedded?: b
                       </View>
 
                       <View className="mt-1 flex-row items-center justify-between gap-2">
-                        <Text
-                          className="flex-1 text-sm"
-                          style={{ color: draft ? colors.primary : colors.muted }}
-                          numberOfLines={1}
-                        >
-                          {previewText}
-                        </Text>
+                        <View style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 4 }}>
+                          {!draft && item.lastFromMe && item.lastStatus ? (
+                            item.lastStatus === "failed" ? (
+                              <MaterialIcons name="error-outline" size={14} color={colors.error} />
+                            ) : item.lastStatus === "sending" ? (
+                              <MaterialIcons name="schedule" size={14} color={colors.muted} />
+                            ) : item.lastStatus === "sent" ? (
+                              <MaterialIcons name="done" size={14} color={colors.muted} />
+                            ) : (
+                              <MaterialIcons
+                                name="done-all"
+                                size={14}
+                                color={item.lastStatus === "read" ? "#38BDF8" : colors.muted}
+                              />
+                            )
+                          ) : null}
+                          <Text
+                            className="flex-1 text-sm"
+                            style={{ color: draft ? colors.primary : colors.muted }}
+                            numberOfLines={1}
+                          >
+                            {previewText}
+                          </Text>
+                        </View>
                         {item.unread > 0 ? (
                           <View
                             style={{
