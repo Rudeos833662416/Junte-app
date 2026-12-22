@@ -10,7 +10,7 @@ import { assertMediaReadable, normalizeStoryMediaError, StoryMediaError } from "
 
 export type VerifiedMediaKind = "image" | "video";
 export const STORAGE_CACHE_CONTROL = "31536000";
-export type ImageUploadKind = "avatar" | "cover" | "story" | "collage" | "feed" | "generic";
+export type ImageUploadKind = "avatar" | "cover" | "story" | "feed" | "generic";
 
 /** Una subida que no responde en este tiempo se corta y se trata como fallo de red reintentable. */
 const UPLOAD_TIMEOUT_MS = 120_000;
@@ -19,7 +19,6 @@ const IMAGE_LIMITS: Record<ImageUploadKind, { maxWidth: number; quality: number 
   avatar: { maxWidth: 160, quality: 0.75 },
   cover: { maxWidth: 1080, quality: 0.78 },
   story: { maxWidth: 1080, quality: 0.78 },
-  collage: { maxWidth: 1080, quality: 0.78 },
   feed: { maxWidth: 1080, quality: 0.78 },
   generic: { maxWidth: 1080, quality: 0.78 },
 };

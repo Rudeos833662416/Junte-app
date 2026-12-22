@@ -1,7 +1,5 @@
 import { ScreenContainer } from "@/components/screen-container";
 import { DrinkCircle } from "@/components/drink-circle";
-import { HomeCollage } from "@/components/home-collage";
-import { HomeCollageAdmin } from "@/components/home-collage-admin";
 import { useAuth } from "@/hooks/use-auth";
 import { useColors } from "@/hooks/use-colors";
 import { useAppRefresh } from "@/lib/app-refresh";
@@ -31,8 +29,6 @@ export default function HomeScreen() {
   const { revision } = useAppRefresh();
 
   const [activeCheckin, setActiveCheckin] = useState<ActiveCheckin | null>(null);
-  const [isAdmin, setIsAdmin] = useState(false);
-  const [collageAdminVisible, setCollageAdminVisible] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [checkinVisibility, setCheckinVisibility] = useState<CheckinVisibility>("friends");
   const [friendOptions, setFriendOptions] = useState<{ id: string; name: string }[]>([]);
@@ -42,15 +38,6 @@ export default function HomeScreen() {
   const hasLoadedHomeOnce = useRef(false);
   const prefetchedStoryUrlsRef = useRef(new Set<string>());
 
-  useEffect(() => {
-    if (!user) {
-      setIsAdmin(false);
-      return;
-    }
-    void supabase.from("profiles").select("is_admin").eq("id", user.id).maybeSingle().then(({ data }) => {
-      setIsAdmin(Boolean(data?.is_admin));
-    });
-  }, [user]);
 
   const visibilityLabel = useMemo(() => {
     if (checkinVisibility === "everyone") return "Todos";
@@ -288,22 +275,9 @@ export default function HomeScreen() {
   return (
     <ScreenContainer className="p-0">
       <View style={{ flex: 1 }}>
-        <HomeCollage />
         <ScrollView contentContainerStyle={{ flexGrow: 1, padding: 24 }} showsVerticalScrollIndicator={false}>
           <View className="flex-1 justify-center gap-7">
             <View className="items-center gap-2">
-              <View style={{ width: "100%", minHeight: 44, flexDirection: "row", justifyContent: "flex-end" }}>
-                {isAdmin ? (
-                  <Pressable
-                    onPress={() => setCollageAdminVisible(true)}
-                    accessibilityRole="button"
-                    accessibilityLabel="Administrar collage de Home"
-                    style={{ minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center", borderRadius: 14, borderWidth: 1, borderColor: colors.border, backgroundColor: `${colors.surface}E8` }}
-                  >
-                    <Text style={{ color: colors.primary, fontSize: 12, fontWeight: "900" }}>Collage</Text>
-                  </Pressable>
-                ) : null}
-              </View>
               <Text className="text-4xl font-bold text-foreground">
                 {isCheckedIn ? "¡Brindis activo!" : "¿Dónde estás?"}
               </Text>
@@ -507,7 +481,6 @@ export default function HomeScreen() {
             </View>
           </View>
         </ScrollView>
-        <HomeCollageAdmin visible={collageAdminVisible} onClose={() => setCollageAdminVisible(false)} />
       </View>
     </ScreenContainer>
   );

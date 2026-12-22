@@ -8,7 +8,6 @@ const profile = readFileSync(resolve(root, "app/profile/[id].tsx"), "utf8");
 const drinkCircle = readFileSync(resolve(root, "components/drink-circle.tsx"), "utf8");
 const videoCache = readFileSync(resolve(root, "lib/video-cache.ts"), "utf8");
 const mediaCache = readFileSync(resolve(root, "lib/media-cache.ts"), "utf8");
-const collageAdmin = readFileSync(resolve(root, "components/home-collage-admin.tsx"), "utf8");
 const eventsAdmin = readFileSync(resolve(root, "lib/events-admin.ts"), "utf8");
 
 // Los contratos del visor de Estados viven ahora en tests/stories-viewer-contract.test.ts.
@@ -30,7 +29,6 @@ describe("mejoras confirmadas fuera del visor de Estados", () => {
   });
 
   it("comprime imágenes administrativas antes de subirlas a Storage", () => {
-    expect(collageAdmin).toContain("compressImageForUpload");
     expect(eventsAdmin).toContain("compressImageForUpload");
   });
 
