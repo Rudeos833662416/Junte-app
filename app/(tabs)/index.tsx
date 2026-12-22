@@ -1,5 +1,7 @@
 import { ScreenContainer } from "@/components/screen-container";
 import { DrinkCircle } from "@/components/drink-circle";
+import { ActivityUnreadBadge } from "@/components/activity-unread-badge";
+import { IconSymbol } from "@/components/ui/icon-symbol";
 import { useAuth } from "@/hooks/use-auth";
 import { useColors } from "@/hooks/use-colors";
 import { useAppRefresh } from "@/lib/app-refresh";
@@ -10,6 +12,8 @@ import Constants from "expo-constants";
 import * as Location from "expo-location";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Image as RNImage, Platform, Pressable, ScrollView, Text, View } from "react-native";
+import { Image } from "expo-image";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 type Coordinates = { latitude: number; longitude: number };
 
@@ -24,6 +28,7 @@ type CheckinVisibility = "friends" | "everyone" | "friends_except";
 
 export default function HomeScreen() {
   const colors = useColors();
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const { user } = useAuth({ autoFetch: true });
   const { revision } = useAppRefresh();
@@ -275,6 +280,51 @@ export default function HomeScreen() {
   return (
     <ScreenContainer className="p-0">
       <View style={{ flex: 1 }}>
+        <View
+          style={{
+            paddingTop: insets.top,
+            backgroundColor: colors.background,
+            borderBottomWidth: 1,
+            borderBottomColor: colors.border,
+          }}
+        >
+          <View
+            style={{
+              height: 52,
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "center",
+              paddingHorizontal: 12,
+            }}
+          >
+            <Image
+              source={require("@/assets/brand/wordmark.png")}
+              style={{ width: 128, height: 30 }}
+              contentFit="contain"
+              accessibilityLabel="Junta2"
+            />
+            <Pressable
+              onPress={() => router.push("/(tabs)/activity")}
+              accessibilityRole="button"
+              accessibilityLabel="Abrir Actividad"
+              style={{
+                position: "absolute",
+                right: 10,
+                width: 44,
+                height: 44,
+                borderRadius: 22,
+                alignItems: "center",
+                justifyContent: "center",
+                backgroundColor: `${colors.surface}`,
+                borderWidth: 1,
+                borderColor: colors.border,
+              }}
+            >
+              <IconSymbol name="bell.fill" size={22} color={colors.primary} />
+              <ActivityUnreadBadge />
+            </Pressable>
+          </View>
+        </View>
         <ScrollView contentContainerStyle={{ flexGrow: 1, padding: 24 }} showsVerticalScrollIndicator={false}>
           <View className="flex-1 justify-center gap-7">
             <View className="items-center gap-2">

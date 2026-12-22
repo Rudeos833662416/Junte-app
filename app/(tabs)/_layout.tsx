@@ -11,58 +11,7 @@ import { useColors } from "@/hooks/use-colors";
 import { useAuth } from "@/hooks/use-auth";
 import { supabase } from "@/lib/supabase";
 import { useAppRefresh } from "@/lib/app-refresh";
-
-function UnreadBadge() {
-  const { user } = useAuth({ autoFetch: true });
-  const { revision } = useAppRefresh();
-  const [hasUnread, setHasUnread] = useState(false);
-
-  const checkUnread = useCallback(async (userId: string, disposedRef: { current: boolean }) => {
-    const { count } = await supabase
-      .from("activities")
-      .select("id", { count: "exact", head: true })
-      .eq("recipient_id", userId)
-      .is("read_at", null);
-    if (!disposedRef.current) setHasUnread((count ?? 0) > 0);
-  }, []);
-
-  useEffect(() => {
-    const userId = user?.id;
-    if (!userId) return;
-
-    const disposed = { current: false };
-
-    void checkUnread(userId, disposed);
-
-    // Tab icons can be mounted more than once while Expo Router reconciles the tab bar.
-    // A unique topic prevents a still-closing previous channel from being reused.
-    const channel = supabase.channel(`badge-${userId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
-    channel.on(
-      "postgres_changes",
-      { event: "*", schema: "public", table: "activities", filter: `recipient_id=eq.${userId}` },
-      () => void checkUnread(userId, disposed),
-    );
-    void channel.subscribe((status) => {
-      if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") {
-        if (!disposed) setHasUnread(false);
-      }
-    });
-
-    return () => {
-      disposed.current = true;
-      void supabase.removeChannel(channel);
-    };
-  }, [checkUnread, user?.id]);
-
-  useEffect(() => {
-    if (user?.id) void checkUnread(user.id, { current: false });
-  }, [checkUnread, revision, user?.id]);
-
-  if (!hasUnread) return null;
-  return (
-    <View className="absolute -top-1 -right-2 h-3.5 w-3.5 rounded-full border-2 border-background bg-error" />
-  );
-}
+import { ActivityUnreadBadge } from "@/components/activity-unread-badge";
 
 function LocationConsentPrompt() {
   const colors = useColors();
@@ -117,7 +66,7 @@ export default function TabLayout() {
   const router = useRouter();
   const bottomPadding = Platform.OS === "web" ? 12 : Math.max(insets.bottom, 8);
   const tabBarHeight = 56 + bottomPadding;
-  const swipeRoutes = ["/(tabs)", "/(tabs)/friends", "/(tabs)/map", "/(tabs)/activity", "/(tabs)/events", "/(tabs)/profile"] as const;
+  const swipeRoutes = ["/(tabs)", "/(tabs)/friends", "/(tabs)/map", "/(tabs)/events", "/(tabs)/profile"] as const;
   const currentTabIndex = Math.max(0, swipeRoutes.findIndex((route) => pathname === route || (route === "/(tabs)" && pathname === "/")));
   const currentTabIndexRef = useRef(currentTabIndex);
   currentTabIndexRef.current = currentTabIndex;
@@ -191,13 +140,8 @@ export default function TabLayout() {
       <Tabs.Screen
         name="activity"
         options={{
+          href: null,
           title: "Actividad",
-          tabBarIcon: ({ color }) => (
-            <View>
-              <IconSymbol size={28} name="bell.fill" color={color} />
-              <UnreadBadge />
-            </View>
-          ),
         }}
       />
       <Tabs.Screen
