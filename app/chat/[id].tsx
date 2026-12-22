@@ -67,55 +67,21 @@ import { getChatMessageActionPolicy } from "@/lib/chat-message-actions-policy";
 import { AVATAR_CACHE_POLICY, avatarSource } from "@/lib/avatar-cache";
 import { subscribeNetworkState } from "@/lib/network-state";
 import type { ChatRowMessage } from "@/components/chat-message-row";
+import {
+  countMessageReactions,
+  newClientMessageId,
+  toChatMessage,
+  type ChatMessage,
+} from "@/lib/chat-message-model";
+import { useChatUnreadScroll } from "@/hooks/use-chat-unread-scroll";
+import { useChatNetworkFlush } from "@/hooks/use-chat-network-flush";
 
 const MAX_VOICE_DURATION_MS = 15 * 60 * 1000;
 
-type Message = {
-  id: string;
-  sender_id: string;
-  recipient_id: string;
-  body: string;
-  created_at: string;
-  read_at: string | null;
-  delivered_at?: string | null;
-  client_message_id?: string | null;
-  pending?: boolean;
-  mutationStatus?: "failed";
-  story_id?: number | null;
-  kind?: string;
-  audio_path?: string | null;
-  audio_url?: string | null;
-  media_path?: string | null;
-  media_type?: string | null;
-  media_url?: string | null;
-  duration_ms?: number | null;
-  reply_to_message_id?: string | null;
-  reply_to_body?: string | null;
-  reply_to_sender_id?: string | null;
-  edited_at?: string | null;
-  deleted_at?: string | null;
-  reactions?: Record<string, string>;
-  location_payload?: { name?: string; address?: string; lat?: number; lng?: number; venue_id?: number | null } | null;
-  trim_start_ms?: number | null;
-  trim_end_ms?: number | null;
-  is_muted?: boolean | null;
-  overlay_text?: string | null;
-};
-
-type LocationPayload = NonNullable<Message["location_payload"]>;
+type Message = ChatMessage;
 
 function toMessage(row: ChatRowMessage): Message {
-  const raw = row.location_payload;
-  const location_payload = raw && typeof raw === "object"
-    ? {
-        name: typeof (raw as { name?: unknown }).name === "string" ? (raw as { name: string }).name : undefined,
-        address: typeof (raw as { address?: unknown }).address === "string" ? (raw as { address: string }).address : undefined,
-        lat: typeof (raw as { lat?: unknown }).lat === "number" ? (raw as { lat: number }).lat : undefined,
-        lng: typeof (raw as { lng?: unknown }).lng === "number" ? (raw as { lng: number }).lng : undefined,
-        venue_id: typeof (raw as { venue_id?: unknown }).venue_id === "number" ? (raw as { venue_id: number }).venue_id : null,
-      } satisfies LocationPayload
-    : null;
-  return { ...row, location_payload };
+  return toChatMessage(row);
 }
 
 async function withSignedAudioUrl(message: Message) {
@@ -138,20 +104,6 @@ async function withSignedMediaUrl(message: Message) {
   return message;
 }
 
-function newClientMessageId() {
-  if (typeof crypto !== "undefined" && "randomUUID" in crypto) return crypto.randomUUID();
-  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
-    const r = (Math.random() * 16) | 0;
-    const v = c === "x" ? r : (r & 0x3) | 0x8;
-    return v.toString(16);
-  });
-}
-
-function countMessageReactions(reactions?: Record<string, string>) {
-  const counts: Record<string, number> = {};
-  for (const emoji of Object.values(reactions ?? {})) counts[emoji] = (counts[emoji] ?? 0) + 1;
-  return counts;
-}
 
 async function prefetchChatMedia(rows: Message[]) {
   try {
@@ -226,9 +178,15 @@ export default function ChatScreen() {
   const [viewer, setViewer] = useState<{ uri: string; kind: "image" | "video"; trimStartMs?: number | null; trimEndMs?: number | null; muted?: boolean; overlayText?: string | null } | null>(null);
   const [keyboardHeight, setKeyboardHeight] = useState(0);
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
-  const [isOffline, setIsOffline] = useState(false);
   const loadMessagesRef = useRef<() => Promise<void>>(async () => undefined);
   const listRef = useRef<FlatList<Message>>(null);
+  const { onScrollToIndexFailed } = useChatUnreadScroll({
+    listRef,
+    otherId,
+    myUserId: user?.id,
+    messagesLength: messages.length,
+    loading,
+  });
   const replyPreviewOpacity = useRef(new Animated.Value(0)).current;
   const replyPreviewTranslateY = useRef(new Animated.Value(8)).current;
   const isMountedRef = useRef(true);
@@ -466,30 +424,13 @@ export default function ChatScreen() {
     }
   }, [otherId, textMutationQueue, user?.id]);
 
-  useEffect(() => {
-    if (!user?.id || !otherId) return;
-    let wasOffline = false;
-    void import("@/lib/network-state").then(({ getNetworkState }) => {
-      void getNetworkState().then((state) => {
-        if (state === "offline") setIsOffline(true);
-      });
-    });
-    return subscribeNetworkState((state) => {
-      if (state === "offline") {
-        wasOffline = true;
-        setIsOffline(true);
-        return;
-      }
-      if (state === "online") {
-        setIsOffline(false);
-        if (wasOffline) {
-          wasOffline = false;
-          void loadMessagesRef.current();
-          void flushPendingOutboundText();
-        }
-      }
-    });
-  }, [flushPendingOutboundText, otherId, user?.id]);
+  const { isOffline } = useChatNetworkFlush({
+    enabled: Boolean(user?.id && otherId),
+    onOnline: () => {
+      void loadMessagesRef.current();
+      void flushPendingOutboundText();
+    },
+  });
 
   const loadOlderMessages = useCallback(async () => {
     if (!user || !otherId || loadingOlder || !hasMoreMessages || messages.length === 0) return;
@@ -1406,6 +1347,7 @@ export default function ChatScreen() {
               onEndReachedThreshold={0.2}
               onScroll={(event) => setShowScrollToBottom(event.nativeEvent.contentOffset.y > 180)}
               scrollEventThrottle={16}
+              onScrollToIndexFailed={onScrollToIndexFailed}
               removeClippedSubviews={false}
               keyExtractor={(item) => item.id}
               keyboardShouldPersistTaps="handled"
