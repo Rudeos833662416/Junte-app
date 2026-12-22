@@ -4,6 +4,7 @@ import { ActivityUnreadBadge } from "@/components/activity-unread-badge";
 import { IconSymbol } from "@/components/ui/icon-symbol";
 import { useAuth } from "@/hooks/use-auth";
 import { useColors } from "@/hooks/use-colors";
+import { useThemeContext } from "@/lib/theme-provider";
 import { useAppRefresh } from "@/lib/app-refresh";
 import { supabase } from "@/lib/supabase";
 import { useRouter } from "expo-router";
@@ -28,6 +29,7 @@ type CheckinVisibility = "friends" | "everyone" | "friends_except";
 
 export default function HomeScreen() {
   const colors = useColors();
+  const { colorScheme } = useThemeContext();
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const { user } = useAuth({ autoFetch: true });
@@ -284,13 +286,11 @@ export default function HomeScreen() {
           style={{
             paddingTop: insets.top,
             backgroundColor: colors.background,
-            borderBottomWidth: 1,
-            borderBottomColor: colors.border,
           }}
         >
           <View
             style={{
-              height: 52,
+              height: 56,
               flexDirection: "row",
               alignItems: "center",
               justifyContent: "center",
@@ -298,16 +298,24 @@ export default function HomeScreen() {
             }}
           >
             <Image
-              source={require("@/assets/brand/wordmark.png")}
-              style={{ width: 128, height: 30 }}
+              source={
+                colorScheme === "light"
+                  ? require("@/assets/brand/wordmark-light.png")
+                  : require("@/assets/brand/wordmark-dark.png")
+              }
+              style={{ width: 152, height: 36 }}
               contentFit="contain"
               accessibilityLabel="Junta2"
             />
             <Pressable
-              onPress={() => router.push("/(tabs)/activity")}
+              onPress={() => {
+                void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined);
+                router.push("/(tabs)/activity");
+              }}
               accessibilityRole="button"
               accessibilityLabel="Abrir Actividad"
-              style={{
+              hitSlop={8}
+              style={({ pressed }) => ({
                 position: "absolute",
                 right: 10,
                 width: 44,
@@ -315,10 +323,12 @@ export default function HomeScreen() {
                 borderRadius: 22,
                 alignItems: "center",
                 justifyContent: "center",
-                backgroundColor: `${colors.surface}`,
+                backgroundColor: pressed ? `${colors.primary}22` : `${colors.surface}`,
                 borderWidth: 1,
-                borderColor: colors.border,
-              }}
+                borderColor: pressed ? colors.primary : colors.border,
+                opacity: pressed ? 0.92 : 1,
+                transform: [{ scale: pressed ? 0.92 : 1 }],
+              })}
             >
               <IconSymbol name="bell.fill" size={22} color={colors.primary} />
               <ActivityUnreadBadge />
@@ -510,24 +520,6 @@ export default function HomeScreen() {
               >
                 <Text className="font-semibold text-foreground">Ver amigos en el mapa</Text>
               </Pressable>
-              <View style={{ flexDirection: "row", gap: 10 }}>
-                <Pressable
-                  onPress={() => router.push({ pathname: "/(tabs)/friends", params: { subTab: "chat" } })}
-                  accessibilityRole="button"
-                  accessibilityLabel="Abrir Chat"
-                  style={({ pressed }) => ({ flex: 1, minHeight: 46, alignItems: "center", justifyContent: "center", borderRadius: 12, backgroundColor: colors.primary, opacity: pressed ? 0.78 : 1 })}
-                >
-                  <Text style={{ color: colors.background, fontWeight: "800" }}>Abrir Chat</Text>
-                </Pressable>
-                <Pressable
-                  onPress={() => router.push("/(tabs)/events")}
-                  accessibilityRole="button"
-                  accessibilityLabel="Ver Eventos"
-                  style={({ pressed }) => ({ flex: 1, minHeight: 46, alignItems: "center", justifyContent: "center", borderRadius: 12, borderWidth: 1, borderColor: colors.border, backgroundColor: `${colors.surface}E8`, opacity: pressed ? 0.78 : 1 })}
-                >
-                  <Text style={{ color: colors.foreground, fontWeight: "800" }}>Ver Eventos</Text>
-                </Pressable>
-              </View>
             </View>
           </View>
         </ScrollView>
