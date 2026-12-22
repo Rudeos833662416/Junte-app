@@ -127,6 +127,7 @@ export type Database = {
           duration_ms: number | null
           created_at: string
           read_at: string | null
+          delivered_at: string | null
           client_message_id: string | null
           media_path: string | null
           media_type: string | null
@@ -152,6 +153,7 @@ export type Database = {
           duration_ms?: number | null
           created_at?: string
           read_at?: string | null
+          delivered_at?: string | null
           client_message_id?: string | null
           media_path?: string | null
           media_type?: string | null
@@ -177,6 +179,7 @@ export type Database = {
           duration_ms?: number | null
           created_at?: string
           read_at?: string | null
+          delivered_at?: string | null
           client_message_id?: string | null
           media_path?: string | null
           media_type?: string | null

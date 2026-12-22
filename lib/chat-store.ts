@@ -344,6 +344,8 @@ function mergeMessageFields(local: CachedChatMessage | undefined, incoming: Cach
     audio_url: incoming.audio_url ?? local.audio_url,
     reply_to_body: incoming.reply_to_body ?? local.reply_to_body,
     reply_to_sender_id: incoming.reply_to_sender_id ?? local.reply_to_sender_id,
+    delivered_at: incoming.delivered_at ?? local.delivered_at,
+    read_at: incoming.read_at ?? local.read_at,
     pending: false,
     mutationStatus: incoming.mutationStatus ?? (incoming.pending ? local.mutationStatus : undefined),
   };

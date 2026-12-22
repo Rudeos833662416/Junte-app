@@ -77,6 +77,7 @@ type Message = {
   body: string;
   created_at: string;
   read_at: string | null;
+  delivered_at?: string | null;
   client_message_id?: string | null;
   pending?: boolean;
   mutationStatus?: "failed";
@@ -286,13 +287,40 @@ export default function ChatScreen() {
     };
   }, []);
 
+  const markMessagesDelivered = useCallback(
+    async (friendId: string) => {
+      if (!user) return;
+      const deliveredAt = new Date().toISOString();
+      const { error } = await supabase
+        .from("direct_messages")
+        .update({ delivered_at: deliveredAt })
+        .eq("sender_id", friendId)
+        .eq("recipient_id", user.id)
+        .is("delivered_at", null);
+      if (error) {
+        console.warn("Could not mark messages as delivered:", error.message);
+        return;
+      }
+      setMessages((current) => {
+        const next = current.map((message) =>
+          message.sender_id === friendId && !message.delivered_at
+            ? { ...message, delivered_at: deliveredAt }
+            : message,
+        );
+        if (otherId) setCachedConversation(otherId, next);
+        return next;
+      });
+    },
+    [otherId, user],
+  );
+
   const markMessageAsRead = useCallback(
     async (friendId: string) => {
       if (!user) return;
       const readAt = new Date().toISOString();
       const { error } = await supabase
         .from("direct_messages")
-        .update({ read_at: readAt })
+        .update({ read_at: readAt, delivered_at: readAt })
         .eq("sender_id", friendId)
         .eq("recipient_id", user.id)
         .is("read_at", null);
@@ -300,16 +328,19 @@ export default function ChatScreen() {
         console.warn("Could not mark messages as read:", error.message);
         return;
       }
+      void markMessagesDelivered(friendId);
       setMessages((current) => {
         const next = current.map((message) =>
-          message.sender_id === friendId && !message.read_at ? { ...message, read_at: readAt } : message,
+          message.sender_id === friendId && !message.read_at
+            ? { ...message, read_at: readAt, delivered_at: message.delivered_at ?? readAt }
+            : message,
         );
         if (otherId) setCachedConversation(otherId, next);
         return next;
       });
       markInboxConversationRead(friendId);
     },
-    [otherId, user],
+    [markMessagesDelivered, otherId, user],
   );
 
   const loadMessages = useCallback(async () => {
@@ -324,7 +355,7 @@ export default function ChatScreen() {
       const newestLocal = getNewestMessageTimestamp(cached);
       let query = supabase
         .from("direct_messages")
-        .select("id, sender_id, recipient_id, body, created_at, updated_at, read_at, client_message_id, story_id, kind, audio_path, media_path, media_type, duration_ms, reply_to_message_id, edited_at, deleted_at, reactions, location_payload, trim_start_ms, trim_end_ms, is_muted, overlay_text")
+        .select("id, sender_id, recipient_id, body, created_at, updated_at, read_at, delivered_at, client_message_id, story_id, kind, audio_path, media_path, media_type, duration_ms, reply_to_message_id, edited_at, deleted_at, reactions, location_payload, trim_start_ms, trim_end_ms, is_muted, overlay_text")
         .or(`and(sender_id.eq.${user.id},recipient_id.eq.${otherId}),and(sender_id.eq.${otherId},recipient_id.eq.${user.id})`)
         .order("created_at", { ascending: false });
       if (hasCache && newestLocal) {
@@ -401,6 +432,7 @@ export default function ChatScreen() {
   loadMessagesRef.current = loadMessages;
 
   const retryTextMessageRef = useRef<(message: Message) => Promise<void>>(async () => undefined);
+  const retryMediaMessageRef = useRef<(message: Message) => Promise<void>>(async () => undefined);
 
   const flushPendingOutboundText = useCallback(async () => {
     if (!user?.id || !otherId) return;
@@ -418,9 +450,18 @@ export default function ChatScreen() {
     );
     for (const message of candidates) {
       try {
-        await retryTextMessageRef.current(message);
+        const looksMedia =
+          Boolean(message.media_url?.startsWith("file:") || message.media_url?.startsWith("/") || message.audio_url?.startsWith("file:")) ||
+          message.kind === "image" ||
+          message.kind === "video" ||
+          Boolean(message.media_path);
+        if (looksMedia && (message.media_url || message.audio_url)) {
+          await retryMediaMessageRef.current(message);
+        } else {
+          await retryTextMessageRef.current(message);
+        }
       } catch (error) {
-        console.warn("Auto-retry outbound text failed:", error);
+        console.warn("Auto-retry outbound message failed:", error);
       }
     }
   }, [otherId, textMutationQueue, user?.id]);
@@ -458,7 +499,7 @@ export default function ChatScreen() {
     try {
       const { data, error } = await supabase
         .from("direct_messages")
-        .select("id, sender_id, recipient_id, body, created_at, read_at, client_message_id, story_id, kind, audio_path, media_path, media_type, duration_ms, reply_to_message_id, edited_at, deleted_at, reactions, location_payload, trim_start_ms, trim_end_ms, is_muted, overlay_text")
+        .select("id, sender_id, recipient_id, body, created_at, read_at, delivered_at, client_message_id, story_id, kind, audio_path, media_path, media_type, duration_ms, reply_to_message_id, edited_at, deleted_at, reactions, location_payload, trim_start_ms, trim_end_ms, is_muted, overlay_text")
         .or(`and(sender_id.eq.${user.id},recipient_id.eq.${otherId}),and(sender_id.eq.${otherId},recipient_id.eq.${user.id})`)
         .lt("created_at", oldestCreatedAt)
         .order("created_at", { ascending: false })
@@ -628,7 +669,7 @@ export default function ChatScreen() {
         location_payload: locationPayload,
         client_message_id: clientMessageId,
         reply_to_message_id: replyTarget?.id && !String(replyTarget.id).startsWith("local-") ? replyTarget.id : null,
-      }).select("id, sender_id, recipient_id, body, created_at, read_at, client_message_id, story_id, kind, location_payload, reply_to_message_id, edited_at, deleted_at, reactions").single();
+      }).select("id, sender_id, recipient_id, body, created_at, read_at, delivered_at, client_message_id, story_id, kind, location_payload, reply_to_message_id, edited_at, deleted_at, reactions").single();
       if (error) throw error;
       if (data) {
         setMessages((current) => {
@@ -892,7 +933,7 @@ export default function ChatScreen() {
           audio_path: audioPath,
           duration_ms: Math.max(350, Math.round(durationMs)),
         })
-        .select("id, sender_id, recipient_id, body, created_at, read_at, client_message_id, story_id, kind, audio_path, media_path, media_type, duration_ms, reply_to_message_id, edited_at, deleted_at, reactions, location_payload, trim_start_ms, trim_end_ms, is_muted, overlay_text")
+        .select("id, sender_id, recipient_id, body, created_at, read_at, delivered_at, client_message_id, story_id, kind, audio_path, media_path, media_type, duration_ms, reply_to_message_id, edited_at, deleted_at, reactions, location_payload, trim_start_ms, trim_end_ms, is_muted, overlay_text")
         .single();
       if (error) throw error;
       if (data) {
@@ -1040,7 +1081,7 @@ export default function ChatScreen() {
           overlay_text: fields.overlay_text, client_message_id: clientMessageId,
           reply_to_message_id: replyTarget?.id && !String(replyTarget.id).startsWith("local-") ? replyTarget.id : null,
         })
-        .select("id, sender_id, recipient_id, body, created_at, read_at, client_message_id, story_id, kind, audio_path, media_path, media_type, duration_ms, reply_to_message_id, edited_at, deleted_at, reactions, location_payload, trim_start_ms, trim_end_ms, is_muted, overlay_text")
+        .select("id, sender_id, recipient_id, body, created_at, read_at, delivered_at, client_message_id, story_id, kind, audio_path, media_path, media_type, duration_ms, reply_to_message_id, edited_at, deleted_at, reactions, location_payload, trim_start_ms, trim_end_ms, is_muted, overlay_text")
         .single();
       if (error) throw error;
       if (data) {
@@ -1049,10 +1090,97 @@ export default function ChatScreen() {
       }
       setReplyTarget(null);
     } catch (error) {
-      setMessages((current) => { const next = current.filter((item) => item.id !== optimistic.id); setCachedConversation(otherId, next); return next; });
+      setMessages((current) => {
+        const next = current.map((item) =>
+          item.client_message_id === clientMessageId
+            ? { ...item, pending: false, mutationStatus: "failed" as const }
+            : item,
+        );
+        setCachedConversation(otherId, next);
+        return next;
+      });
       Alert.alert("No se pudo enviar", friendlyChatError(error as { code?: string; message?: string }));
     }
   };
+
+  const retryMediaMessage = async (message: Message) => {
+    if (!user || !otherId || !message.client_message_id || message.sender_id !== user.id) return;
+    const localUri = message.media_url || message.audio_url;
+    if (!localUri || (!localUri.startsWith("file:") && !localUri.startsWith("/"))) return;
+    const clientMessageId = message.client_message_id;
+    setMessages((current) => {
+      const next = current.map((item) =>
+        item.client_message_id === clientMessageId ? { ...item, pending: true, mutationStatus: undefined } : item,
+      );
+      setCachedConversation(otherId, next);
+      return next;
+    });
+    try {
+      chatMedia.setPendingMedia({
+        uri: localUri,
+        kind: message.kind === "video" || message.media_type === "video" ? "video" : "image",
+        mimeType: message.media_type || (message.kind === "video" ? "video/mp4" : "image/jpeg"),
+        durationMs: message.duration_ms ?? undefined,
+        trimStartMs: message.trim_start_ms ?? undefined,
+        trimEndMs: message.trim_end_ms ?? undefined,
+        isMuted: message.is_muted ?? undefined,
+        overlayText: message.overlay_text ?? undefined,
+      });
+      const fields = await chatMedia.uploadAndBuildFields(user.id, otherId, clientMessageId);
+      chatMedia.clearPending();
+      if (!fields) throw new Error("No se pudo preparar el archivo multimedia.");
+      const { data, error } = await supabase
+        .from("direct_messages")
+        .insert({
+          sender_id: user.id,
+          recipient_id: otherId,
+          body: message.body || fields.body || "",
+          kind: fields.kind,
+          media_path: fields.media_path,
+          media_type: fields.media_type,
+          duration_ms: fields.duration_ms,
+          trim_start_ms: fields.trim_start_ms,
+          trim_end_ms: fields.trim_end_ms,
+          is_muted: fields.is_muted,
+          overlay_text: fields.overlay_text,
+          client_message_id: clientMessageId,
+          reply_to_message_id:
+            message.reply_to_message_id && !String(message.reply_to_message_id).startsWith("local-")
+              ? message.reply_to_message_id
+              : null,
+        })
+        .select(
+          "id, sender_id, recipient_id, body, created_at, read_at, delivered_at, client_message_id, story_id, kind, audio_path, media_path, media_type, duration_ms, reply_to_message_id, edited_at, deleted_at, reactions, location_payload, trim_start_ms, trim_end_ms, is_muted, overlay_text",
+        )
+        .single();
+      if (error) {
+        if (error.code === "23505") {
+          void loadMessagesRef.current();
+          return;
+        }
+        throw error;
+      }
+      if (data) {
+        const hydrated = await withSignedMediaUrl({ ...(data as Message), media_url: message.media_url });
+        setMessages((current) => {
+          const next = mergeCachedMessage(current, { ...hydrated, pending: false, mutationStatus: undefined });
+          setCachedConversation(otherId, next);
+          return next as Message[];
+        });
+      }
+    } catch (error) {
+      chatMedia.clearPending();
+      setMessages((current) => {
+        const next = current.map((item) =>
+          item.client_message_id === clientMessageId ? { ...item, pending: false, mutationStatus: "failed" as const } : item,
+        );
+        setCachedConversation(otherId, next);
+        return next;
+      });
+      console.warn("retryMediaMessage failed:", error);
+    }
+  };
+  retryMediaMessageRef.current = retryMediaMessage;
 
   const retryTextMessage = async (message: Message) => {
     if (!user || !otherId || !message.client_message_id || !textMutationQueue || message.sender_id !== user.id) return;
@@ -1072,7 +1200,7 @@ export default function ChatScreen() {
         client_message_id: clientMessageId,
         reply_to_message_id: message.reply_to_message_id && !String(message.reply_to_message_id).startsWith("local-") ? message.reply_to_message_id : null,
       })
-      .select("id, sender_id, recipient_id, body, created_at, read_at, client_message_id, story_id, kind, audio_path, media_path, media_type, duration_ms, reply_to_message_id, edited_at, deleted_at, reactions, location_payload, trim_start_ms, trim_end_ms, is_muted, overlay_text")
+      .select("id, sender_id, recipient_id, body, created_at, read_at, delivered_at, client_message_id, story_id, kind, audio_path, media_path, media_type, duration_ms, reply_to_message_id, edited_at, deleted_at, reactions, location_payload, trim_start_ms, trim_end_ms, is_muted, overlay_text")
       .single();
     if (error) {
       await textMutationQueue.markFailed(clientMessageId, friendlyChatError(error));
@@ -1106,6 +1234,7 @@ export default function ChatScreen() {
       body,
       created_at: new Date().toISOString(),
       read_at: null,
+      delivered_at: null,
       client_message_id: clientMessageId,
       pending: true,
       reply_to_message_id: replyingTo?.id ?? null,
@@ -1130,7 +1259,7 @@ export default function ChatScreen() {
         client_message_id: clientMessageId,
         reply_to_message_id: replyingTo && !String(replyingTo.id).startsWith("local-") ? replyingTo.id : null,
       })
-      .select("id, sender_id, recipient_id, body, created_at, read_at, client_message_id, story_id, kind, audio_path, media_path, media_type, duration_ms, reply_to_message_id, edited_at, deleted_at, reactions, location_payload, trim_start_ms, trim_end_ms, is_muted, overlay_text")
+      .select("id, sender_id, recipient_id, body, created_at, read_at, delivered_at, client_message_id, story_id, kind, audio_path, media_path, media_type, duration_ms, reply_to_message_id, edited_at, deleted_at, reactions, location_payload, trim_start_ms, trim_end_ms, is_muted, overlay_text")
       .single();
     if (error) {
       if (error.code === "23505") {
@@ -1300,7 +1429,17 @@ export default function ChatScreen() {
                     }}
                     onReply={(row) => setReplyTarget(toMessage(row))}
                     onLongPress={(row) => openMessageActions(toMessage(row))}
-                    onRetry={(row) => void retryTextMessage(toMessage(row))}
+                    onRetry={(row) => {
+                      const msg = toMessage(row);
+                      const looksMedia = Boolean(
+                        msg.media_url?.startsWith("file:") ||
+                          msg.media_url?.startsWith("/") ||
+                          msg.kind === "image" ||
+                          msg.kind === "video",
+                      );
+                      if (looksMedia) void retryMediaMessage(msg);
+                      else void retryTextMessage(msg);
+                    }}
                     renderBody={(row, isMine) => renderMessageBody(toMessage(row), isMine)}
                     Swipeable={SwipeableMessageBubble}
                     playbackHint={
