@@ -31,6 +31,8 @@ type Props = {
   Swipeable: React.ComponentType<any>;
   /** Cambia solo en la nota de voz activa para refrescar la barra sin repintar el resto */
   playbackHint?: number;
+  /** Si se define, muestra el separador con este texto (ej. "3 mensajes sin leer") */
+  unreadSeparatorLabel?: string | null;
 };
 
 function ChatMessageRowImpl({
@@ -44,9 +46,11 @@ function ChatMessageRowImpl({
   renderBody,
   Swipeable,
   playbackHint = 0,
+  unreadSeparatorLabel = null,
 }: Props) {
   const grouped = isSameMessageGroup(item, previous);
-  const showDateSeparator = !previous || formatChatDateLabel(item.created_at) !== formatChatDateLabel(previous.created_at);
+  const showDateSeparator =
+    !previous || formatChatDateLabel(item.created_at) !== formatChatDateLabel(previous.created_at);
   const deliveryStatus =
     item.mutationStatus === "failed"
       ? "failed"
@@ -58,16 +62,29 @@ function ChatMessageRowImpl({
             ? "delivered"
             : "sent";
 
-  const showUnreadSeparator = useMemo(() => {
-    return !mine && !item.read_at && (!previous || previous.sender_id !== item.sender_id || Boolean(previous.read_at));
+  const fallbackUnreadSeparator = useMemo(() => {
+    return (
+      !mine &&
+      !item.read_at &&
+      (!previous || previous.sender_id !== item.sender_id || Boolean(previous.read_at))
+    );
   }, [item, mine, previous]);
+  const separatorText =
+    unreadSeparatorLabel ?? (fallbackUnreadSeparator ? "Mensajes sin leer" : null);
 
   return (
     <View style={{ width: "100%" }}>
-      {showUnreadSeparator ? (
+      {separatorText ? (
         <View style={{ width: "100%", alignItems: "center", marginVertical: 10 }}>
-          <View style={{ paddingHorizontal: 12, paddingVertical: 4, borderRadius: 999, backgroundColor: `${colors.primary}22` }}>
-            <Text style={{ color: colors.primary, fontSize: 11, fontWeight: "800" }}>Mensajes sin leer</Text>
+          <View
+            style={{
+              paddingHorizontal: 12,
+              paddingVertical: 4,
+              borderRadius: 999,
+              backgroundColor: `${colors.primary}22`,
+            }}
+          >
+            <Text style={{ color: colors.primary, fontSize: 11, fontWeight: "800" }}>{separatorText}</Text>
           </View>
         </View>
       ) : null}
@@ -77,53 +94,67 @@ function ChatMessageRowImpl({
         iconColor={colors.background}
         onLongPress={() => onLongPress(item)}
         delayLongPress={280}
-        accessibilityRole="button"
-        accessibilityLabel="Abrir acciones del mensaje"
-        style={{
-          alignSelf: mine ? "flex-end" : "flex-start",
-          maxWidth: "82%",
-          marginBottom: grouped ? 2 : 8,
-          borderRadius: 16,
-          borderTopLeftRadius: grouped && !mine ? 6 : 16,
-          borderTopRightRadius: grouped && mine ? 6 : 16,
-          paddingHorizontal: 12,
-          paddingVertical: 10,
-          backgroundColor: mine ? colors.primary : colors.surface,
-          opacity: item.pending ? 0.65 : 1,
-        }}
+        accessibilityLabel={mine ? "Tu mensaje" : "Mensaje recibido"}
       >
-        {item.reply_to_message_id ? (
-          <View style={{ borderLeftWidth: 3, borderLeftColor: mine ? `${colors.background}99` : colors.primary, paddingLeft: 8, marginBottom: 6 }}>
-            <Text style={{ color: mine ? `${colors.background}CC` : colors.primary, fontSize: 10, fontWeight: "800" }}>Cita</Text>
-            <Text style={{ color: mine ? `${colors.background}CC` : colors.muted, fontSize: 11 }} numberOfLines={2}>
-              {item.reply_to_body || "Mensaje"}
-            </Text>
-          </View>
-        ) : null}
-        {renderBody(item, mine)}
-        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 4, marginTop: 4 }}>
-          <Text style={{ color: mine ? `${colors.background}CC` : colors.muted, fontSize: 10 }}>
-            {new Date(item.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-            {item.edited_at ? " · editado" : ""}
-          </Text>
-          {mine ? (
-            deliveryStatus === "failed" ? (
-              <Pressable onPress={() => onRetry(item)} accessibilityRole="button" accessibilityLabel="Reintentar envío" style={{ minHeight: 32, justifyContent: "center", marginRight: 4 }}>
-                <Text style={{ color: colors.error, fontSize: 10, fontWeight: "800" }}>Reintentar envío</Text>
-              </Pressable>
-            ) : deliveryStatus === "sending" ? (
-              <MaterialIcons name="schedule" size={12} color={`${colors.background}CC`} />
-            ) : deliveryStatus === "sent" ? (
-              <MaterialIcons name="done" size={14} color={`${colors.background}CC`} />
-            ) : (
-              <MaterialIcons name="done-all" size={14} color={deliveryStatus === "read" ? "#7DD3FC" : `${colors.background}CC`} />
-            )
+        <View
+          style={{
+            alignSelf: mine ? "flex-end" : "flex-start",
+            maxWidth: "82%",
+            marginTop: grouped ? 2 : 8,
+            marginBottom: 2,
+            paddingHorizontal: 12,
+            paddingVertical: 8,
+            borderRadius: 16,
+            backgroundColor: mine ? colors.primary : colors.surface,
+            opacity: item.pending ? 0.72 : 1,
+          }}
+        >
+          {item.reply_to_body ? (
+            <View
+              style={{
+                marginBottom: 6,
+                paddingHorizontal: 8,
+                paddingVertical: 6,
+                borderRadius: 10,
+                backgroundColor: mine ? "rgba(0,0,0,0.18)" : `${colors.primary}14`,
+              }}
+            >
+              <Text style={{ color: mine ? `${colors.background}CC` : colors.primary, fontSize: 11, fontWeight: "700" }} numberOfLines={2}>
+                {item.reply_to_body}
+              </Text>
+            </View>
           ) : null}
+          {renderBody(item, mine)}
+          <View style={{ marginTop: 4, flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 4 }}>
+            {item.mutationStatus === "failed" ? (
+              <Pressable onPress={() => onRetry(item)} hitSlop={8} accessibilityRole="button" accessibilityLabel="Reintentar envío">
+                <MaterialIcons name="error-outline" size={14} color={mine ? colors.background : colors.error} />
+              </Pressable>
+            ) : null}
+            <Text style={{ color: mine ? `${colors.background}CC` : colors.muted, fontSize: 10, fontWeight: "600" }}>
+              {new Date(item.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+            </Text>
+            {mine ? (
+              deliveryStatus === "failed" ? null : deliveryStatus === "sending" ? (
+                <MaterialIcons name="schedule" size={14} color={`${colors.background}CC`} />
+              ) : deliveryStatus === "sent" ? (
+                <MaterialIcons name="done" size={14} color={`${colors.background}CC`} />
+              ) : (
+                <MaterialIcons
+                  name="done-all"
+                  size={14}
+                  color={deliveryStatus === "read" ? "#7DD3FC" : `${colors.background}CC`}
+                />
+              )
+            ) : null}
+          </View>
         </View>
       </Swipeable>
       {showDateSeparator ? (
         <View style={{ width: "100%", alignItems: "center", marginTop: 12, marginBottom: 4 }}>
-          <Text style={{ color: colors.muted, fontSize: 10, fontWeight: "800", letterSpacing: 0.6 }}>{formatChatDateLabel(item.created_at)}</Text>
+          <Text style={{ color: colors.muted, fontSize: 10, fontWeight: "800", letterSpacing: 0.6 }}>
+            {formatChatDateLabel(item.created_at)}
+          </Text>
         </View>
       ) : null}
     </View>
@@ -145,10 +176,18 @@ function propsAreEqual(prev: Props, next: Props) {
     a.media_url === b.media_url &&
     a.audio_url === b.audio_url &&
     a.reactions === b.reactions &&
+    a.overlay_text === b.overlay_text &&
     prev.mine === next.mine &&
     prev.previous?.id === next.previous?.id &&
+    prev.previous?.read_at === next.previous?.read_at &&
     prev.colors.primary === next.colors.primary &&
-    prev.playbackHint === next.playbackHint
+    prev.colors.surface === next.colors.surface &&
+    prev.playbackHint === next.playbackHint &&
+    prev.unreadSeparatorLabel === next.unreadSeparatorLabel &&
+    prev.onReply === next.onReply &&
+    prev.onLongPress === next.onLongPress &&
+    prev.onRetry === next.onRetry &&
+    prev.renderBody === next.renderBody
   );
 }
 

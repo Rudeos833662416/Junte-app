@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import {
   Animated,
   ActivityIndicator,
@@ -178,6 +179,8 @@ export default function ChatScreen() {
   const [viewer, setViewer] = useState<{ uri: string; kind: "image" | "video"; trimStartMs?: number | null; trimEndMs?: number | null; muted?: boolean; overlayText?: string | null } | null>(null);
   const [keyboardHeight, setKeyboardHeight] = useState(0);
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
+  const [pendingNewBelow, setPendingNewBelow] = useState(0);
+  const showScrollToBottomRef = useRef(false);
   const loadMessagesRef = useRef<() => Promise<void>>(async () => undefined);
   const listRef = useRef<FlatList<Message>>(null);
   const { onScrollToIndexFailed } = useChatUnreadScroll({
@@ -187,6 +190,56 @@ export default function ChatScreen() {
     messagesLength: messages.length,
     loading,
   });
+
+  const unreadMeta = useMemo(() => {
+    if (!user?.id) return { index: -1, count: 0 };
+    let count = 0;
+    let index = -1;
+    for (let i = 0; i < messages.length; i++) {
+      const message = messages[i];
+      if (
+        message.sender_id !== user.id &&
+        !message.read_at &&
+        !message.pending &&
+        !message.deleted_at
+      ) {
+        count += 1;
+        index = i;
+      }
+    }
+    return { index, count };
+  }, [messages, user?.id]);
+
+  const rowColors = useMemo(
+    () => ({
+      primary: colors.primary,
+      background: colors.background,
+      surface: colors.surface,
+      muted: colors.muted,
+      error: colors.error,
+    }),
+    [colors.primary, colors.background, colors.surface, colors.muted, colors.error],
+  );
+
+  const handlersRef = useRef({
+    onReply: (_row: ChatRowMessage) => undefined as void,
+    onLongPress: (_row: ChatRowMessage) => undefined as void,
+    onRetry: (_row: ChatRowMessage) => undefined as void,
+    renderBody: (_row: ChatRowMessage, _mine: boolean) => null as ReactNode,
+  });
+  const stableOnReply = useCallback((row: ChatRowMessage) => {
+    handlersRef.current.onReply(row);
+  }, []);
+  const stableOnLongPress = useCallback((row: ChatRowMessage) => {
+    handlersRef.current.onLongPress(row);
+  }, []);
+  const stableOnRetry = useCallback((row: ChatRowMessage) => {
+    handlersRef.current.onRetry(row);
+  }, []);
+  const stableRenderBody = useCallback((row: ChatRowMessage, isMine: boolean) => {
+    return handlersRef.current.renderBody(row, isMine);
+  }, []);
+
   const replyPreviewOpacity = useRef(new Animated.Value(0)).current;
   const replyPreviewTranslateY = useRef(new Animated.Value(8)).current;
   const isMountedRef = useRef(true);
@@ -501,8 +554,11 @@ export default function ChatScreen() {
     const isCurrentChatRow = (row: Message) =>
       (row.sender_id === user.id && row.recipient_id === otherId) ||
       (row.sender_id === otherId && row.recipient_id === user.id);
-    const upsertRow = async (row: Message) => {
+    const upsertRow = async (row: Message, isInsert = false) => {
       if (!isCurrentChatRow(row)) return;
+      if (isInsert && row.sender_id === otherId && showScrollToBottomRef.current) {
+        setPendingNewBelow((n) => n + 1);
+      }
       const hydrated = await withSignedMediaUrl(await withSignedAudioUrl(row));
       setMessages((current) => {
         const next = mergeCachedMessage(current, { ...hydrated, pending: false });
@@ -513,7 +569,7 @@ export default function ChatScreen() {
     };
     channel.on("postgres_changes", { event: "INSERT", schema: "public", table: "direct_messages", filter: `recipient_id=eq.${user.id}` }, (payload) => {
       const row = payload.new as Message;
-      if (row.sender_id === otherId) void upsertRow(row);
+      if (row.sender_id === otherId) void upsertRow(row, true);
     });
     channel.on("postgres_changes", { event: "INSERT", schema: "public", table: "direct_messages", filter: `sender_id=eq.${user.id}` }, (payload) => {
       const row = payload.new as Message;
@@ -1299,6 +1355,25 @@ export default function ChatScreen() {
   }, [audioPlayerStatus.currentTime, audioPlayerStatus.duration, audioPlayerStatus.playing, colors.background, colors.foreground, colors.muted, colors.primary, playVoiceMessage, playingAudioPath]);
 
 
+
+  handlersRef.current = {
+    onReply: (row) => setReplyTarget(toMessage(row)),
+    onLongPress: (row) => openMessageActions(toMessage(row)),
+    onRetry: (row) => {
+      const msg = toMessage(row);
+      const looksMedia = Boolean(
+        msg.media_url?.startsWith("file:") ||
+          msg.media_url?.startsWith("/") ||
+          msg.kind === "image" ||
+          msg.kind === "video",
+      );
+      if (looksMedia) void retryMediaMessage(msg);
+      else void retryTextMessage(msg);
+    },
+    renderBody: (row, isMine) => renderMessageBody(toMessage(row), isMine),
+  };
+
+
   return (
     <ScreenContainer className="p-5">
       <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : undefined} keyboardVerticalOffset={Platform.OS === "ios" ? 8 : 0}>
@@ -1345,7 +1420,12 @@ export default function ChatScreen() {
               inverted
               onEndReached={loadOlderMessages}
               onEndReachedThreshold={0.2}
-              onScroll={(event) => setShowScrollToBottom(event.nativeEvent.contentOffset.y > 180)}
+              onScroll={(event) => {
+                const away = event.nativeEvent.contentOffset.y > 180;
+                showScrollToBottomRef.current = away;
+                setShowScrollToBottom(away);
+                if (!away && pendingNewBelow > 0) setPendingNewBelow(0);
+              }}
               scrollEventThrottle={16}
               onScrollToIndexFailed={onScrollToIndexFailed}
               removeClippedSubviews={false}
@@ -1362,28 +1442,19 @@ export default function ChatScreen() {
                     item={item}
                     previous={previous}
                     mine={mine}
-                    colors={{
-                      primary: colors.primary,
-                      background: colors.background,
-                      surface: colors.surface,
-                      muted: colors.muted,
-                      error: colors.error,
-                    }}
-                    onReply={(row) => setReplyTarget(toMessage(row))}
-                    onLongPress={(row) => openMessageActions(toMessage(row))}
-                    onRetry={(row) => {
-                      const msg = toMessage(row);
-                      const looksMedia = Boolean(
-                        msg.media_url?.startsWith("file:") ||
-                          msg.media_url?.startsWith("/") ||
-                          msg.kind === "image" ||
-                          msg.kind === "video",
-                      );
-                      if (looksMedia) void retryMediaMessage(msg);
-                      else void retryTextMessage(msg);
-                    }}
-                    renderBody={(row, isMine) => renderMessageBody(toMessage(row), isMine)}
+                    colors={rowColors}
+                    onReply={stableOnReply}
+                    onLongPress={stableOnLongPress}
+                    onRetry={stableOnRetry}
+                    renderBody={stableRenderBody}
                     Swipeable={SwipeableMessageBubble}
+                    unreadSeparatorLabel={
+                      index === unreadMeta.index && unreadMeta.count > 0
+                        ? unreadMeta.count === 1
+                          ? "1 mensaje sin leer"
+                          : `${unreadMeta.count} mensajes sin leer`
+                        : null
+                    }
                     playbackHint={
                       (item.audio_path ?? item.id) === playingAudioPath
                         ? Number(audioPlayerStatus.currentTime ?? 0)
@@ -1409,8 +1480,23 @@ export default function ChatScreen() {
             </Animated.View>
           ) : null}
           {showScrollToBottom ? (
-            <Pressable onPress={() => { listRef.current?.scrollToOffset({ offset: 0, animated: true }); setShowScrollToBottom(false); }} accessibilityRole="button" accessibilityLabel="Bajar al último mensaje" style={{ position: "absolute", right: 8, bottom: 76, width: 44, height: 44, borderRadius: 22, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, alignItems: "center", justifyContent: "center", zIndex: 4 }}>
+            <Pressable
+              onPress={() => {
+                listRef.current?.scrollToOffset({ offset: 0, animated: true });
+                showScrollToBottomRef.current = false;
+                setShowScrollToBottom(false);
+                setPendingNewBelow(0);
+              }}
+              accessibilityRole="button"
+              accessibilityLabel={pendingNewBelow > 0 ? `${pendingNewBelow} mensajes nuevos, bajar al final` : "Bajar al último mensaje"}
+              style={{ position: "absolute", right: 8, bottom: 76, width: 44, height: 44, borderRadius: 22, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, alignItems: "center", justifyContent: "center", zIndex: 4 }}
+            >
               <MaterialIcons name="keyboard-arrow-down" size={24} color={colors.primary} />
+              {pendingNewBelow > 0 ? (
+                <View style={{ position: "absolute", top: -4, right: -4, minWidth: 18, height: 18, borderRadius: 9, paddingHorizontal: 4, backgroundColor: colors.primary, alignItems: "center", justifyContent: "center" }}>
+                  <Text style={{ color: "#fff", fontSize: 10, fontWeight: "900" }}>{pendingNewBelow > 99 ? "99+" : pendingNewBelow}</Text>
+                </View>
+              ) : null}
             </Pressable>
           ) : null}
           {(recorderState.isRecording || voiceUiActive) ? (
