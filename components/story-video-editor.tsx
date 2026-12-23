@@ -20,6 +20,7 @@ import { useKeyboardInset } from "@/hooks/use-keyboard-inset";
 const MAX_SEGMENT_MS = 90_000;
 const MIN_SEGMENT_MS = 1_000;
 const THUMB_COUNT = 9;
+const THUMB_BATCH_SIZE = 3;
 
 export type StoryVideoEditorResult = {
   startMs: number;
@@ -86,8 +87,13 @@ export function StoryVideoEditor({
 
   const startRef = useRef(startMs);
   const endRef = useRef(endMs);
+  const safeDurationRef = useRef(safeDuration);
+  const trackWidthRef = useRef(trackWidth);
+  const gestureStartMsRef = useRef({ start: startMs, end: endMs });
   startRef.current = startMs;
   endRef.current = endMs;
+  safeDurationRef.current = safeDuration;
+  trackWidthRef.current = trackWidth;
 
   const player = useVideoPlayer(uri, (p) => {
     p.loop = false;
@@ -134,18 +140,18 @@ export function StoryVideoEditor({
     (async () => {
       try {
         const step = safeDuration / THUMB_COUNT;
+        const times = Array.from({ length: THUMB_COUNT }, (_, i) => Math.min(safeDuration - 50, Math.floor(i * step)));
         const uris: string[] = [];
-        for (let i = 0; i < THUMB_COUNT; i++) {
-          const t = Math.min(safeDuration - 50, Math.floor(i * step));
-          try {
-            const { uri: thumb } = await VideoThumbnails.getThumbnailAsync(uri, {
-              time: Math.max(0, t),
-              quality: 0.4,
-            });
-            if (!cancelled) uris.push(thumb);
-          } catch {
-            if (!cancelled) uris.push("");
-          }
+        for (let offset = 0; offset < times.length && !cancelled; offset += THUMB_BATCH_SIZE) {
+          const batch = await Promise.all(times.slice(offset, offset + THUMB_BATCH_SIZE).map(async (time) => {
+            try {
+              const { uri: thumb } = await VideoThumbnails.getThumbnailAsync(uri, { time: Math.max(0, time), quality: 0.4 });
+              return thumb;
+            } catch {
+              return "";
+            }
+          }));
+          if (!cancelled) uris.push(...batch);
         }
         if (!cancelled) setThumbs(uris);
       } catch {
@@ -167,19 +173,21 @@ export function StoryVideoEditor({
   const overSize = estimatedMb > 45;
 
   const msToX = useCallback((ms: number) => (ms / safeDuration) * trackWidth, [safeDuration, trackWidth]);
-  const xToMs = useCallback((x: number) => Math.max(0, Math.min(safeDuration, (x / trackWidth) * safeDuration)), [safeDuration, trackWidth]);
 
   const leftPan = useRef(
     PanResponder.create({
       onStartShouldSetPanResponder: () => true,
       onMoveShouldSetPanResponder: () => true,
+      onPanResponderGrant: () => { gestureStartMsRef.current.start = startRef.current; },
       onPanResponderMove: (_, g) => {
-        const next = xToMs(msToX(startRef.current) + g.dx);
+        const originX = (gestureStartMsRef.current.start / safeDurationRef.current) * trackWidthRef.current;
+        const next = Math.max(0, Math.min(safeDurationRef.current, ((originX + g.dx) / trackWidthRef.current) * safeDurationRef.current));
         const maxStart = endRef.current - MIN_SEGMENT_MS;
         const minStart = Math.max(0, endRef.current - MAX_SEGMENT_MS);
         setStartMs(Math.min(maxStart, Math.max(minStart, next)));
       },
       onPanResponderRelease: () => {},
+      onPanResponderTerminate: () => {},
     }),
   ).current;
 
@@ -187,13 +195,16 @@ export function StoryVideoEditor({
     PanResponder.create({
       onStartShouldSetPanResponder: () => true,
       onMoveShouldSetPanResponder: () => true,
+      onPanResponderGrant: () => { gestureStartMsRef.current.end = endRef.current; },
       onPanResponderMove: (_, g) => {
-        const next = xToMs(msToX(endRef.current) + g.dx);
+        const originX = (gestureStartMsRef.current.end / safeDurationRef.current) * trackWidthRef.current;
+        const next = Math.max(0, Math.min(safeDurationRef.current, ((originX + g.dx) / trackWidthRef.current) * safeDurationRef.current));
         const minEnd = startRef.current + MIN_SEGMENT_MS;
-        const maxEnd = Math.min(safeDuration, startRef.current + MAX_SEGMENT_MS);
+        const maxEnd = Math.min(safeDurationRef.current, startRef.current + MAX_SEGMENT_MS);
         setEndMs(Math.max(minEnd, Math.min(maxEnd, next)));
       },
       onPanResponderRelease: () => {},
+      onPanResponderTerminate: () => {},
     }),
   ).current;
 

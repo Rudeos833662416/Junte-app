@@ -22,18 +22,13 @@ export function TabIcon({ name, color, size = 26 }: { name: keyof typeof PATHS; 
   );
 }
 
-/** Botón "Mapa" como burbuja de pensamiento: círculo elevado con dos burbujas escalonadas. */
+/** Botón "Mapa": círculo naranja elevado, sin elementos decorativos que invadan la etiqueta. */
 export function MapThoughtButton({ color, halo }: { color: string; halo: string }) {
-  const bubble = (size: number, left: number, bottom: number) => (
-    <View style={{ position: "absolute", left, bottom, width: size, height: size, borderRadius: size / 2, backgroundColor: color, borderWidth: 1.5, borderColor: halo }} />
-  );
   return (
     <View style={{ width: 54, height: 54, marginTop: -28 }}>
       <View style={{ width: 54, height: 54, borderRadius: 27, alignItems: "center", justifyContent: "center", backgroundColor: color, borderWidth: 4, borderColor: halo, elevation: 8, shadowColor: "#000", shadowOpacity: 0.3, shadowRadius: 6, shadowOffset: { width: 0, height: 3 } }}>
         <TabIcon name="pin" color="#17120E" size={26} />
       </View>
-      {bubble(14, -4, 2)}
-      {bubble(8, -10, -3)}
     </View>
   );
 }

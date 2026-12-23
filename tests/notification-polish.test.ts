@@ -5,6 +5,7 @@ import { resolve } from "node:path";
 const clientSource = readFileSync(resolve(process.cwd(), "lib/push-notifications.ts"), "utf8");
 const layoutSource = readFileSync(resolve(process.cwd(), "app/_layout.tsx"), "utf8");
 const tabsLayoutSource = readFileSync(resolve(process.cwd(), "app/(tabs)/_layout.tsx"), "utf8");
+const activityBadgeSource = readFileSync(resolve(process.cwd(), "components/activity-unread-badge.tsx"), "utf8");
 const functionSource = readFileSync(resolve(process.cwd(), "supabase/functions/notify-activity/index.ts"), "utf8");
 const chatSource = readFileSync(resolve(process.cwd(), "app/chat/[id].tsx"), "utf8");
 const audioMigrationSource = readFileSync(resolve(process.cwd(), "supabase/migrations/0063_chat_voice_mime_types.sql"), "utf8");
@@ -49,9 +50,10 @@ describe("pulido de notificaciones", () => {
   });
 
   it("no reutiliza el tópico Realtime de la insignia entre montajes del tab bar", () => {
-    expect(tabsLayoutSource).toContain("badge-${userId}-${Date.now()}-");
-    expect(tabsLayoutSource).toContain("channel.on(");
-    expect(tabsLayoutSource).toContain("void channel.subscribe");
-    expect(tabsLayoutSource).not.toContain('supabase.channel(`badge-${userId}`)');
+    expect(activityBadgeSource).toContain("badge-${userId}-${Date.now()}-");
+    expect(activityBadgeSource).toContain("channel.on(");
+    expect(activityBadgeSource).toContain("void channel.subscribe");
+    expect(activityBadgeSource).not.toContain('supabase.channel(`badge-${userId}`)');
+    expect(tabsLayoutSource).toContain("ActivityUnreadBadge");
   });
 });

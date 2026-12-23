@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { findOldestUnreadIndex } from "@/lib/chat-message-model";
+import { findOldestUnreadIndex } from "../lib/chat-message-model";
 
 describe("findOldestUnreadIndex", () => {
   const me = "user-me";

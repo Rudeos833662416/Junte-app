@@ -17,7 +17,6 @@ import { useKeyboardInset } from "@/hooks/use-keyboard-inset";
 import { Image as ExpoImage } from "expo-image";
 import { LinearGradient } from "expo-linear-gradient";
 import { useVideoPlayer, VideoView } from "expo-video";
-import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useStoryUploadQueue } from "@/lib/story-upload-queue";
 import { pruneStoryStaging, removeStagedStoryMedia, stageStoryMedia, StoryMediaError } from "@/lib/story-media-staging";
 import { StoryVideoEditor, type StoryVideoEditorResult } from "@/components/story-video-editor";
@@ -28,6 +27,7 @@ import { friendlyChatError } from "@/lib/chat-errors";
 import { AVATAR_CACHE_POLICY, avatarSource } from "@/lib/avatar-cache";
 import { StoryPrivacySettingsModal, useStoryPrivacySettings } from "@/components/story-privacy-settings-modal";
 import { storyVisibilityFromPrivacy } from "@/lib/story-privacy-settings";
+import { storyDeleteQueue } from "@/lib/story-delete-queue";
 import * as Haptics from "expo-haptics";
 import Svg, { Circle } from "react-native-svg";
 
@@ -285,6 +285,9 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
   const [isStoryMediaLoading, setIsStoryMediaLoading] = useState(false);
   const [videoMuted, setVideoMuted] = useState(false);
   const [viewers, setViewers] = useState<{ viewer_id: string; name: string; avatar_url: string | null; viewed_at: string; emoji?: string | null }[]>([]);
+  const [isLoadingViewers, setIsLoadingViewers] = useState(false);
+  const [pendingDeleteIds, setPendingDeleteIds] = useState<Set<number>>(() => new Set());
+  const [deleteFeedback, setDeleteFeedback] = useState<"deleting" | "deleted" | null>(null);
   const [viewerCountByStory, setViewerCountByStory] = useState<Record<number, number>>({});
   const [showViewers, setShowViewers] = useState(false);
   const [flyingEmojis, setFlyingEmojis] = useState<{ id: number; emoji: string; translateY: Animated.Value; opacity: Animated.Value }[]>([]);
@@ -335,7 +338,7 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
     const mergedSelf = [
       ...optimisticStories.filter((optimistic) => !(selfReal?.stories ?? []).some((story) => story.id === optimistic.id)),
       ...(selfReal?.stories ?? []),
-    ].filter((story) => story.id < 0 || new Date(story.expires_at).getTime() > nowTick);
+    ].filter((story) => !pendingDeleteIds.has(story.id) && (story.id < 0 || new Date(story.expires_at).getTime() > nowTick));
     if (user && mergedSelf.length > 0) {
       groups.push({
         userId: user.id,
@@ -348,12 +351,12 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
     }
     for (const group of groupedStories) {
       if (group.isSelf || group.userId === user?.id) continue;
-      const stories = sortStoriesAscending(group.stories.filter((story) => new Date(story.expires_at).getTime() > nowTick));
+      const stories = sortStoriesAscending(group.stories.filter((story) => !pendingDeleteIds.has(story.id) && new Date(story.expires_at).getTime() > nowTick));
       if (stories.length === 0) continue;
       groups.push({ ...group, stories });
     }
     return groups;
-  }, [groupedStories, nowTick, optimisticStories, selfAvatarUrl, user]);
+  }, [groupedStories, nowTick, optimisticStories, pendingDeleteIds, selfAvatarUrl, user]);
 
   const selfGroup = useMemo(() => displayGroups.find((group) => group.isSelf) ?? null, [displayGroups]);
   const friendGroups = useMemo(() => displayGroups.filter((group) => !group.isSelf), [displayGroups]);
@@ -374,7 +377,7 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
   const isActiveVideo = activeStory?.media_type === "video";
   const activeDurationMs = storyDurationMs(activeStory);
 
-  const playbackPaused = isHolding || isDragging || isReplyFocused || showViewers || !isAppActive;
+  const playbackPaused = isHolding || isDragging || isReplyFocused || showViewers || !isAppActive || deleteFeedback !== null;
   const progressPaused = playbackPaused || isStoryMediaLoading;
 
   useEffect(() => {
@@ -488,6 +491,30 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
   }, [viewer]);
 
   useEffect(() => subscribeStoryGroups((groups) => setGroupedStories(groups)), []);
+
+  useEffect(() => {
+    if (!user?.id) {
+      setPendingDeleteIds(new Set());
+      return;
+    }
+    let cancelled = false;
+    const syncDeletes = async () => {
+      await storyDeleteQueue.load(user.id);
+      if (cancelled) return;
+      setPendingDeleteIds(storyDeleteQueue.pending(user.id));
+      const result = await storyDeleteQueue.flush(user.id);
+      if (cancelled) return;
+      setPendingDeleteIds(storyDeleteQueue.pending(user.id));
+      if (result.rejected.length) {
+        setDeleteFeedback(null);
+        Alert.alert("No se pudo eliminar", "El servidor rechazó el borrado. El estado se restauró.");
+        void fetchStoriesRef.current();
+      }
+    };
+    void syncDeletes();
+    const unsubscribe = storyDeleteQueue.subscribe(() => setPendingDeleteIds(storyDeleteQueue.pending(user.id)));
+    return () => { cancelled = true; unsubscribe(); };
+  }, [user?.id]);
 
   useEffect(() => {
     if (user?.id) void hydrateStoryStore(user.id);
@@ -620,7 +647,7 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
 
       if (error) throw error;
       if (requestId !== storiesRequestIdRef.current) return;
-      const rows = (data ?? []) as StoryItem[];
+      const rows = ((data ?? []) as StoryItem[]).filter((row) => !pendingDeleteIds.has(row.id));
       const userIds = [...new Set(rows.map((r) => r.user_id))];
 
       const { data: profiles } = userIds.length
@@ -727,7 +754,7 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
         scheduleStoriesRefreshRef.current();
       }
     }
-  }, [selfAvatarUrl, user]);
+  }, [pendingDeleteIds, selfAvatarUrl, user]);
 
   const handleRefresh = useCallback(async () => { setIsRefreshing(true); try { await fetchStories(); } finally { setIsRefreshing(false); } }, [fetchStories]);
 
@@ -761,7 +788,7 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
       channelSubscribedOnceRef.current = false;
       void supabase.removeChannel(channel);
     };
-  }, [storyUserId]);
+  }, [bar, storyUserId, viewerOnly]);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -1213,7 +1240,7 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined);
     const { error } = await supabase.from("direct_messages").insert({ sender_id: user.id, recipient_id: activeGroup.userId, body: emoji, story_id: activeStory.id, kind: "story_quick_reaction" });
     if (error && !isDuplicateStoryActivityError(error)) {
-      Alert.alert("No se pudo enviar la reacción", friendlyChatError(error));
+      Alert.alert("No se pudo enviar la reacción", friendlyChatError(error as { code?: string | null; message?: string | null }));
     }
   };
 
@@ -1258,60 +1285,65 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
 
   const loadViewers = async (storyId: number) => {
     if (storyId <= 0) return;
-    const { data, error } = await supabase
-      .from("story_views")
-      .select("viewer_id, viewed_at")
-      .eq("story_id", storyId)
-      .order("viewed_at", { ascending: false });
-    if (error) {
-      Alert.alert("Vistas no disponibles", friendlyChatError(error));
-      return;
-    }
-    const rows = (data ?? []) as { viewer_id: string; viewed_at: string }[];
-    const ids = rows.map((row) => row.viewer_id);
-    const [{ data: profiles }, { data: reactions }] = await Promise.all([
-      ids.length ? supabase.rpc("get_visible_profiles", { p_ids: ids }) : Promise.resolve({ data: [] as { id: string; name: string | null; avatar_url: string | null }[] }),
-      ids.length
-        ? supabase.from("story_reactions").select("user_id, emoji").eq("story_id", storyId).in("user_id", ids)
-        : Promise.resolve({ data: [] as { user_id: string; emoji: string }[] }),
-    ]);
-    const profileMap = new Map(
-      ((profiles ?? []) as { id: string; name: string | null; avatar_url: string | null }[]).map((profile) => [profile.id, profile]),
-    );
-    const reactionMap = new Map(
-      ((reactions ?? []) as { user_id: string; emoji: string }[]).map((row) => [row.user_id, row.emoji]),
-    );
-    setViewerCountByStory((current) => ({ ...current, [storyId]: rows.length }));
-    setViewers(rows.map((row) => ({
-      viewer_id: row.viewer_id,
-      viewed_at: row.viewed_at,
-      name: profileMap.get(row.viewer_id)?.name?.trim() || "Usuario",
-      avatar_url: profileMap.get(row.viewer_id)?.avatar_url ?? null,
-      emoji: reactionMap.get(row.viewer_id) ?? null,
-    })));
+    setIsLoadingViewers(true);
+    setViewers([]);
     setShowViewers(true);
+    try {
+      const { data, error } = await supabase
+        .from("story_views")
+        .select("viewer_id, viewed_at")
+        .eq("story_id", storyId)
+        .order("viewed_at", { ascending: false });
+      if (error) throw error;
+      const uniqueRows = [...new Map(((data ?? []) as { viewer_id: string; viewed_at: string }[]).map((row) => [row.viewer_id, row])).values()];
+      const ids = uniqueRows.map((row) => row.viewer_id);
+      const [{ data: profiles }, { data: reactions }] = await Promise.all([
+        ids.length ? supabase.rpc("get_visible_profiles", { p_ids: ids }) : Promise.resolve({ data: [] as { id: string; name: string | null; avatar_url: string | null }[] }),
+        ids.length ? supabase.from("story_reactions").select("user_id, emoji").eq("story_id", storyId).in("user_id", ids) : Promise.resolve({ data: [] as { user_id: string; emoji: string }[] }),
+      ]);
+      const profileMap = new Map(((profiles ?? []) as { id: string; name: string | null; avatar_url: string | null }[]).map((profile) => [profile.id, profile]));
+      const reactionMap = new Map(((reactions ?? []) as { user_id: string; emoji: string }[]).map((row) => [row.user_id, row.emoji]));
+      setViewerCountByStory((current) => ({ ...current, [storyId]: uniqueRows.length }));
+      setViewers(uniqueRows.map((row) => ({ viewer_id: row.viewer_id, viewed_at: row.viewed_at, name: profileMap.get(row.viewer_id)?.name?.trim() || "Usuario", avatar_url: profileMap.get(row.viewer_id)?.avatar_url ?? null, emoji: reactionMap.get(row.viewer_id) ?? null })));
+    } catch (error) {
+      Alert.alert("Vistas no disponibles", friendlyChatError(error as { code?: string | null; message?: string | null }));
+    } finally {
+      setIsLoadingViewers(false);
+    }
   };
 
   const deleteStory = async (storyId: number) => {
+    if (!user || storyId <= 0 || deleteFeedback) return;
     Alert.alert("Eliminar estado", "¿Quieres eliminar este estado?", [
       { text: "Cancelar", style: "cancel" },
       {
         text: "Eliminar",
         style: "destructive",
-        onPress: async () => {
-          try {
-            const { error } = await supabase.from("stories").delete().eq("id", storyId);
-            if (error) throw error;
+        onPress: () => {
+          void (async () => {
+            setDeleteFeedback("deleting");
+            await storyDeleteQueue.add(user.id, storyId);
+            setPendingDeleteIds(storyDeleteQueue.pending(user.id));
+            setGroupedStories((previous) => {
+              const next = previous.map((group) => group.isSelf ? { ...group, stories: group.stories.filter((story) => story.id !== storyId) } : group).filter((group) => !group.isSelf || group.stories.length > 0);
+              setCachedStoryGroups(next);
+              return next;
+            });
+            const result = await storyDeleteQueue.flush(user.id);
+            setPendingDeleteIds(storyDeleteQueue.pending(user.id));
+            if (result.rejected.includes(storyId)) {
+              setDeleteFeedback(null);
+              Alert.alert("No se pudo eliminar", "El servidor rechazó el borrado. El estado se restauró.");
+              await fetchStories();
+              return;
+            }
+            setDeleteFeedback("deleted");
             const remaining = activeGroup?.stories.filter((story) => story.id !== storyId) ?? [];
-            setGroupedStories((previous) => previous
-              .map((group) => group.isSelf ? { ...group, stories: group.stories.filter((story) => story.id !== storyId) } : group)
-              .filter((group) => !group.isSelf || group.stories.length > 0));
-            if (remaining.length === 0 || !viewer) closeStoryViewer();
+            if (!viewer || remaining.length === 0) closeStoryViewer();
             else setViewer({ ...viewer, storyId: remaining[Math.min(activeStoryIndex, remaining.length - 1)].id });
-            await fetchStories();
-          } catch (err) {
-            Alert.alert("Error", err instanceof Error ? err.message : "No se pudo eliminar.");
-          }
+            setTimeout(() => { setDeleteFeedback(null); }, 700);
+            void fetchStories();
+          })();
         },
       },
     ]);
@@ -1626,9 +1658,6 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
         {renderBarItem("self", "Tu historia", (
           <View>
             <SegmentedStoryRing stories={selfGroup?.stories ?? []} preview={selfGroup?.stories[selfGroup.stories.length - 1]} avatarUrl={selfGroup?.avatarUrl ?? selfAvatarUrl} initial={(user?.name?.[0] ?? "Y").toUpperCase()} colors={colors} viewedStoryIds={viewedStoryIds} empty={!hasRealStories} failed={Boolean(failedUpload)} uploading={!hasRealStories} size={64} />
-            <View pointerEvents="none" style={{ position: "absolute", top: -2, right: -6, borderRadius: 10, paddingHorizontal: 6, paddingVertical: 1, backgroundColor: colors.surface }}>
-              <Text style={{ fontSize: 10, fontWeight: "700", color: colors.foreground }}>Tú</Text>
-            </View>
             <Pressable onPress={failedUpload ? handleSelfRowPress : openComposeSheet} accessibilityRole="button" accessibilityLabel="Añadir estado" hitSlop={10} style={{ position: "absolute", right: -2, bottom: -2, width: 24, height: 24, borderRadius: 12, alignItems: "center", justifyContent: "center", backgroundColor: colors.primary, borderWidth: 2, borderColor: colors.background }}>
               <IconSymbol name={failedUpload ? "xmark" : "plus"} size={12} color="#FFFFFF" />
             </Pressable>
@@ -1899,21 +1928,8 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
               <Animated.View pointerEvents="box-none" style={{ position: "absolute", left: 14, right: 14, bottom: footerBottom, zIndex: 5, opacity: chromeOpacity }}>
                 {activeStory.caption ? <Text pointerEvents="none" style={{ marginBottom: 12, paddingHorizontal: 10, color: "#FFFFFF", textAlign: "center", fontSize: 15, fontWeight: "600", textShadowColor: "rgba(0,0,0,0.6)", textShadowOffset: { width: 0, height: 1 }, textShadowRadius: 4 }}>{activeStory.caption}</Text> : null}
                 {activeGroup.isSelf ? (
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-                    <Pressable
-                      onPress={(event) => {
-                        stopEventPropagation(event);
-                        closeStoryViewer();
-                        runAfterModalCloses(openComposeSheet);
-                      }}
-                      accessibilityRole="button"
-                      accessibilityLabel="Añadir otro estado"
-                      style={{ minHeight: 44, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, borderRadius: 24, paddingHorizontal: 16, backgroundColor: colors.primary }}
-                    >
-                      <IconSymbol name="plus" size={16} color="#FFFFFF" />
-                      <Text style={{ color: "#FFFFFF", fontSize: 13, fontWeight: "800" }}>Añadir</Text>
-                    </Pressable>
-                    <Pressable onPress={(event) => { stopEventPropagation(event); void loadViewers(activeStory.id); }} disabled={activeStory.id <= 0} accessibilityRole="button" accessibilityLabel="Ver quién vio este estado" style={{ flex: 1, minHeight: 44, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, borderRadius: 24, paddingHorizontal: 14, backgroundColor: "rgba(0,0,0,0.6)", opacity: activeStory.id <= 0 ? 0.5 : 1 }}>
+                  <View style={{ alignItems: "center" }}>
+                    <Pressable onPress={(event) => { stopEventPropagation(event); void loadViewers(activeStory.id); }} disabled={activeStory.id <= 0} accessibilityRole="button" accessibilityLabel="Ver quién vio este estado" style={{ minWidth: 180, minHeight: 44, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, borderRadius: 24, paddingHorizontal: 18, backgroundColor: "rgba(0,0,0,0.6)", opacity: activeStory.id <= 0 ? 0.5 : 1 }}>
                       <IconSymbol name="eye" size={17} color="#FFFFFF" />
                       <Text style={{ color: "#FFFFFF", fontSize: 13, fontWeight: "800" }}>{activeStory.id <= 0 ? "Publicando…" : `Visto por ${viewerCountByStory[activeStory.id] ?? 0}`}</Text>
                     </Pressable>
@@ -1943,6 +1959,15 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
         ) : null}
       </Modal>
 
+      {deleteFeedback ? (
+        <View pointerEvents="none" style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0, alignItems: "center", justifyContent: "center", zIndex: 100 }}>
+          <View style={{ minWidth: 170, alignItems: "center", borderRadius: 20, paddingHorizontal: 24, paddingVertical: 20, backgroundColor: "rgba(20,20,20,0.92)" }}>
+            {deleteFeedback === "deleting" ? <ActivityIndicator color="#FFFFFF" style={{ marginBottom: 10 }} /> : <IconSymbol name="checkmark.circle.fill" size={26} color="#FFFFFF" />}
+            <Text style={{ color: "#FFFFFF", fontSize: 15, fontWeight: "800" }}>{deleteFeedback === "deleting" ? "Eliminando" : "Eliminado"}</Text>
+          </View>
+        </View>
+      ) : null}
+
       {/* Quién vio el estado */}
       <Modal visible={showViewers} transparent animationType="slide" onRequestClose={closeViewers}>
         <View className="flex-1 justify-end">
@@ -1961,7 +1986,9 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
               </View>
             </View>
             <ScrollView showsVerticalScrollIndicator={false}>
-              {viewers.length === 0 ? (
+              {isLoadingViewers ? (
+                <View style={{ paddingVertical: 32, alignItems: "center" }}><ActivityIndicator color={colors.primary} /><Text className="mt-3 text-sm text-muted">Cargando vistas…</Text></View>
+              ) : viewers.length === 0 ? (
                 <Text className="py-8 text-center text-sm text-muted">Todavía nadie ha abierto este Estado.</Text>
               ) : viewers.map((viewerRow) => (
                 <View key={viewerRow.viewer_id} className="mb-3 flex-row items-center gap-3 rounded-2xl border p-3" style={{ borderColor: colors.border }}>

@@ -22,7 +22,7 @@ export function useChatUnreadScroll<T extends { id: string; sender_id: string; r
       targetIndexRef.current = -1;
       return;
     }
-    const cached = getCachedMessagesSync(otherId) as T[];
+    const cached = getCachedMessagesSync(otherId) as unknown as T[];
     targetIndexRef.current = findOldestUnreadIndex(cached, myUserId);
   }, [otherId, myUserId]);
 

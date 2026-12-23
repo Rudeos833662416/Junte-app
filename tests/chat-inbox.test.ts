@@ -19,6 +19,9 @@ describe("chat-inbox", () => {
         avatarUrl: "avatar",
         lastBody: "Hola",
         lastAt: incoming.created_at,
+        lastMessageId: "m-1",
+        lastFromMe: false,
+        lastStatus: null,
         unread: 1,
       },
     ]);

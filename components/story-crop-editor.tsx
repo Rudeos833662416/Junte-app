@@ -1,7 +1,7 @@
 import * as ImageManipulator from "expo-image-manipulator";
 import { Image as ExpoImage } from "expo-image";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Alert, PanResponder, Pressable, Text, View } from "react-native";
+import { ActivityIndicator, Alert, Image as RNImage, PanResponder, Pressable, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 type Rect = { x: number; y: number; w: number; h: number };
@@ -22,9 +22,11 @@ export function StoryCropEditor({ uri, onCancel, onDone }: { uri: string; onCanc
 
   useEffect(() => {
     let active = true;
-    void ImageManipulator.ImageManipulator.manipulate(uri).renderAsync()
-      .then((image) => { if (active) setSource({ width: image.width, height: image.height }); })
-      .catch(() => { Alert.alert("No se pudo abrir la imagen"); onCancel(); });
+    RNImage.getSize(
+      uri,
+      (width, height) => { if (active) setSource({ width, height }); },
+      () => { if (active) { Alert.alert("No se pudo abrir la imagen"); onCancel(); } },
+    );
     return () => { active = false; };
     // onCancel cambia en cada render del padre; solo importa la imagen.
   }, [uri]); // eslint-disable-line react-hooks/exhaustive-deps

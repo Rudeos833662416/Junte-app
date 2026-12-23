@@ -377,6 +377,12 @@ export default function HomeScreen() {
             {!isCheckedIn ? (
               <View style={{ width: "100%", alignItems: "center", marginTop: Math.max(10, u(91) - 39), marginBottom: Math.max(4, u(63) - 31), zIndex: 40 }}>
                 <View style={{ position: "relative", alignItems: "center", transform: [{ translateX: u(95) }] }}>
+                  <View pointerEvents="none" style={{ position: "absolute", top: -8, left: 13, right: 11, height: 30, zIndex: 0 }}>
+                    <View style={{ position: "absolute", left: 0, bottom: 0, width: 24, height: 24, borderRadius: 12, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border }} />
+                    <View style={{ position: "absolute", left: 17, top: -5, width: 32, height: 32, borderRadius: 16, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border }} />
+                    <View style={{ position: "absolute", right: 13, top: -1, width: 28, height: 28, borderRadius: 14, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border }} />
+                    <View style={{ position: "absolute", right: 0, bottom: 0, width: 22, height: 22, borderRadius: 11, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border }} />
+                  </View>
                   <Pressable
                     onPress={() => {
                       setVisibilityMenuOpen((open) => !open);
@@ -394,13 +400,26 @@ export default function HomeScreen() {
                       backgroundColor: colors.surface,
                       paddingHorizontal: 14,
                       paddingVertical: 8,
+                      zIndex: 2,
                     }}
                   >
+                    <View pointerEvents="none" style={{ flexDirection: "row", alignItems: "center", marginRight: 1 }}>
+                      {["T", "A", "J"].map((initial, index) => (
+                        <View key={initial} style={{ width: 20, height: 20, marginLeft: index === 0 ? 0 : -6, borderRadius: 10, alignItems: "center", justifyContent: "center", backgroundColor: [colors.primary, "#E58B42", "#8D6E63"][index], borderWidth: 1.5, borderColor: colors.surface, zIndex: 3 - index }}>
+                          <Text style={{ color: "#FFFFFF", fontSize: 9, fontWeight: "800" }}>{initial}</Text>
+                        </View>
+                      ))}
+                    </View>
                     <Text style={{ color: colors.foreground, fontSize: 13, fontWeight: "700" }}>
                       {visibilityLabel}
                     </Text>
                     <Ionicons name="pencil-outline" size={15} color={colors.foreground} />
                   </Pressable>
+
+                  <View pointerEvents="none" style={{ position: "absolute", left: 17, bottom: -12, width: 22, height: 22, zIndex: 1 }}>
+                    <View style={{ position: "absolute", left: 7, top: 0, width: 13, height: 13, borderRadius: 7, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border }} />
+                    <View style={{ position: "absolute", left: 0, top: 10, width: 8, height: 8, borderRadius: 4, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border }} />
+                  </View>
 
                   {visibilityMenuOpen ? (
                     <View
