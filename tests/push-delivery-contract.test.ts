@@ -19,10 +19,11 @@ describe("contrato de entrega push", () => {
     expect(clientSource).toContain('stage = "expo_token"');
   });
 
-  it("reintenta al volver la app a primer plano", () => {
-    expect(layoutSource).toContain("AppState.addEventListener");
-    expect(layoutSource).toContain('nextState === "active"');
-    expect(layoutSource).toContain("registerPushNotifications(user.id)");
+  it("registra una vez por usuario y no reintenta al volver a primer plano", () => {
+    expect(layoutSource).not.toContain("AppState.addEventListener");
+    expect(layoutSource).toContain("registerPushNotifications(userId)");
+    expect(layoutSource).toContain("claimNewDeviceToken(deviceToken.data)");
+    expect(layoutSource).toContain("}, [router, userId]);");
   });
 
   it("configura el handler de presentación antes de registrar el token", () => {
@@ -79,7 +80,8 @@ describe("contrato de entrega push", () => {
   it("registra cada instalación y entrega a todos sus dispositivos activos", () => {
     expect(clientSource).toContain("installation_id");
     expect(clientSource).toContain("SecureStore.getItemAsync");
-    expect(clientSource).toContain('onConflict: "installation_id"');
+    expect(clientSource).toContain('supabase.rpc("upsert_push_token"');
+    expect(clientSource).not.toContain('from("push_tokens").upsert');
     expect(functionSource).toContain("installation_id");
     expect(functionSource).not.toContain("latestByPlatform");
     expect(deviceMigrationSource).toContain("drop index if exists public.push_tokens_user_platform_unique");

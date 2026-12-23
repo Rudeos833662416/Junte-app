@@ -13,6 +13,12 @@ const PUSH_DIAGNOSTIC_KEY = "junte-push-diagnostic-v1";
 const PUSH_INSTALLATION_KEY = "junte-push-installation-id-v1";
 const PUSH_LAST_REGISTER_KEY = "junte-push-last-register-v1";
 const PUSH_REGISTER_MIN_INTERVAL_MS = 12 * 60 * 60 * 1000;
+const PUSH_LOGOUT_WAIT_MS = 3000;
+// Bloqueo compartido por toda la app: un intento automático por usuario y sesión.
+let attemptedUserId: string | null = null;
+let registrationInFlight: { userId: string; promise: Promise<string | null> } | null = null;
+let registrationEpoch = 0;
+let lastDeviceToken: string | null = null;
 let activeChatId: string | null = null;
 let activeStoryUserId: string | null = null;
 const handledNotificationResponses = new Set<string>();
@@ -69,9 +75,31 @@ export async function dismissChatNotificationsForPeer(peerId: string | null | un
   }
 }
 
+/**
+ * getDevicePushTokenAsync vuelve a emitir el token al listener en Android.
+ * Solo devuelve true si el token es distinto del último conocido.
+ */
+export function claimNewDeviceToken(token: unknown): boolean {
+  if (typeof token !== "string" || !token || token === lastDeviceToken) return false;
+  lastDeviceToken = token;
+  return true;
+}
+
 export async function clearPushTokenForLogout() {
   if (Platform.OS === "web") return;
+  // Invalida el registro en curso para que no vuelva a guardar el token tras borrarlo.
+  registrationEpoch += 1;
+  attemptedUserId = null;
+  const pending = registrationInFlight?.promise;
+  registrationInFlight = null;
   try {
+    if (pending) {
+      await Promise.race([
+        pending.catch(() => null),
+        new Promise((resolveWait) => setTimeout(resolveWait, PUSH_LOGOUT_WAIT_MS)),
+      ]);
+    }
+    await AsyncStorage.removeItem(PUSH_LAST_REGISTER_KEY).catch(() => undefined);
     const installationId = await getPushInstallationId();
     const { error } = await supabase.from("push_tokens").delete().eq("installation_id", installationId);
     if (error) console.warn("[push] clearPushTokenForLogout:", error.message);
@@ -253,7 +281,7 @@ async function registerCategories() {
 }
 
 /** Solicita permiso, obtiene token Expo/FCM y lo guarda en public.push_tokens. */
-export async function registerForPushNotificationsAsync(userId?: string | null) {
+export async function registerForPushNotificationsAsync(userId?: string | null, epoch = registrationEpoch) {
   if (!canUseNativeNotifications()) {
     await savePushDiagnostic(userId, { ok: false, stage: "native", message: "Las notificaciones push requieren un dispositivo físico y una build nativa." });
     console.log("[push] Simulator/web — push nativo no disponible");
@@ -291,7 +319,10 @@ export async function registerForPushNotificationsAsync(userId?: string | null) 
     let fcmToken: string | null = null;
     try {
       const deviceToken = await Notifications.getDevicePushTokenAsync();
-      if (typeof deviceToken?.data === "string") fcmToken = deviceToken.data;
+      if (typeof deviceToken?.data === "string") {
+        fcmToken = deviceToken.data;
+        lastDeviceToken = deviceToken.data;
+      }
     } catch (error) {
       console.warn("[push] FCM device token unavailable:", error instanceof Error ? error.message : error);
     }
@@ -303,27 +334,19 @@ export async function registerForPushNotificationsAsync(userId?: string | null) 
       return token;
     }
 
-    const payload = {
-      user_id: uid,
-      installation_id: await getPushInstallationId(),
-      expo_push_token: token,
-      fcm_token: fcmToken,
-      platform: Platform.OS === "ios" ? "ios" : "android",
-      updated_at: new Date().toISOString(),
-    };
+    const installationId = await getPushInstallationId();
+    const platform = Platform.OS === "ios" ? "ios" : "android";
+    if (epoch !== registrationEpoch) return null;
     stage = "supabase";
-    let error = (await supabase.from("push_tokens").upsert(payload, { onConflict: "installation_id" })).error;
-    if (error) {
-      console.warn("[push] upsert installation_id failed:", error.message);
-      error = (await supabase.from("push_tokens").upsert(payload, { onConflict: "expo_push_token" })).error;
-    }
-    if (error) {
-      console.warn("[push] upsert expo_push_token failed:", error.message);
-      const insertError = (await supabase.from("push_tokens").insert(payload)).error;
-      if (insertError) throw insertError;
-    }
-    await savePushDiagnostic(uid, { ok: true, stage: "saved", message: `Token guardado correctamente en Supabase (${payload.platform}).` });
-    console.log("[push] Token saved", payload.platform, "fcm=", Boolean(fcmToken));
+    const { error } = await supabase.rpc("upsert_push_token", {
+      p_installation_id: installationId,
+      p_expo_push_token: token,
+      p_fcm_token: fcmToken ?? undefined,
+      p_platform: platform,
+    });
+    if (error) throw new Error(error.message);
+    await savePushDiagnostic(uid, { ok: true, stage: "saved", message: `Token guardado correctamente en Supabase (${platform}).` });
+    console.log("[push] Token saved", platform, "fcm=", Boolean(fcmToken));
     return token;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -333,29 +356,57 @@ export async function registerForPushNotificationsAsync(userId?: string | null) 
   }
 }
 
-export async function registerPushNotifications(userId: string, options?: { force?: boolean }) {
-  if (!options?.force && userId) {
-    try {
-      const raw = await AsyncStorage.getItem(`${PUSH_LAST_REGISTER_KEY}:${userId}`);
-      const last = raw ? Number(raw) : 0;
-      if (Number.isFinite(last) && Date.now() - last < PUSH_REGISTER_MIN_INTERVAL_MS) {
-        const diag = await getPushRegistrationDiagnostic(userId);
-        if (diag?.ok && diag.stage === "saved") {
-          return null;
-        }
-      }
-    } catch { /* ignore */ }
+async function wasRegisteredRecently(userId: string): Promise<boolean> {
+  try {
+    const raw = await AsyncStorage.getItem(PUSH_LAST_REGISTER_KEY);
+    if (!raw) return false;
+    // Una sola marca por dispositivo: si otra cuenta lo registró después, ya no vale.
+    const last = JSON.parse(raw) as { userId?: string; at?: number };
+    return last.userId === userId && Date.now() - Number(last.at) < PUSH_REGISTER_MIN_INTERVAL_MS;
+  } catch {
+    return false;
   }
-  const token = await registerForPushNotificationsAsync(userId);
-  if (token && userId) {
-    const diag = await getPushRegistrationDiagnostic(userId);
-    if (diag?.ok && diag.stage === "saved") {
-      try {
-        await AsyncStorage.setItem(`${PUSH_LAST_REGISTER_KEY}:${userId}`, String(Date.now()));
-      } catch { /* ignore */ }
-    }
+}
+
+async function runPushRegistration(userId: string, force: boolean): Promise<string | null> {
+  const epoch = registrationEpoch;
+  if (!force && (await wasRegisteredRecently(userId))) return null;
+  const token = await registerForPushNotificationsAsync(userId, epoch);
+  if (!token) return null;
+  const diag = await getPushRegistrationDiagnostic(userId);
+  if (epoch === registrationEpoch && diag?.ok && diag.stage === "saved") {
+    await AsyncStorage.setItem(PUSH_LAST_REGISTER_KEY, JSON.stringify({ userId, at: Date.now() })).catch(() => undefined);
   }
   return token;
+}
+
+/**
+ * Registra el dispositivo una sola vez por usuario y sesión, aunque falle.
+ * `force` es solo para acciones manuales o un token realmente nuevo.
+ */
+export function registerPushNotifications(userId: string, options?: { force?: boolean }): Promise<string | null> {
+  const force = options?.force ?? false;
+  if (!userId) return Promise.resolve(null);
+  if (registrationInFlight?.userId === userId) {
+    const current = registrationInFlight.promise;
+    // El intento automático puede omitirse por la marca de 12 h; uno manual no.
+    const epoch = registrationEpoch;
+    return force
+      ? current.then((token) => token ?? (epoch === registrationEpoch ? registerPushNotificationsNow(userId) : null))
+      : current;
+  }
+  if (!force && attemptedUserId === userId) return Promise.resolve(null);
+  return registerPushNotificationsNow(userId, force);
+}
+
+function registerPushNotificationsNow(userId: string, force = true): Promise<string | null> {
+  if (registrationInFlight?.userId === userId) return registrationInFlight.promise;
+  attemptedUserId = userId;
+  const promise = runPushRegistration(userId, force).finally(() => {
+    if (registrationInFlight?.promise === promise) registrationInFlight = null;
+  });
+  registrationInFlight = { userId, promise };
+  return promise;
 }
 
 export async function registerNotificationCategories() {

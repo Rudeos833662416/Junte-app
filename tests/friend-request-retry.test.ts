@@ -16,7 +16,7 @@ describe("friend request rejection", () => {
 
   it("uses the same retryable behavior from push actions and Edge Function", () => {
     expect(pushSource).toContain('status: "accepted" | "rejected"');
-    expect(layoutSource).toContain('respondToFriendRequest(data.friendshipId, "rejected", user.id)');
+    expect(layoutSource).toContain('respondToFriendRequest(data.friendshipId, "rejected", userId)');
     expect(edgeSource).toContain('.from("friendships")\n            .delete()');
   });
 });

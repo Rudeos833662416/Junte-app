@@ -586,6 +586,15 @@ export type Database = {
       }
     }
     Functions: {
+      upsert_push_token: {
+        Args: {
+          p_installation_id: string
+          p_expo_push_token: string
+          p_fcm_token?: string
+          p_platform?: string
+        }
+        Returns: undefined
+      }
       is_blocked_between: {
         Args: { p_left: string; p_right: string }
         Returns: boolean

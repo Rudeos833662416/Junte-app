@@ -3,8 +3,8 @@ import { useChatDeliveryReceipts } from "@/lib/chat-delivery";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Stack, useRouter, useSegments } from "expo-router";
 import { StatusBar } from "expo-status-bar";
-import { Component, useCallback, useEffect, useMemo, useState, type ErrorInfo, type ReactNode } from "react";
-import { ActivityIndicator, AppState, Platform, Pressable, Text, View } from "react-native";
+import { Component, useCallback, useEffect, useMemo, useRef, useState, type ErrorInfo, type ReactNode } from "react";
+import { ActivityIndicator, Platform, Pressable, Text, View } from "react-native";
 import { useAuth } from "@/hooks/use-auth";
 import { useColors } from "@/hooks/use-colors";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
@@ -24,6 +24,7 @@ import { trpc, createTRPCClient } from "@/lib/trpc";
 import { initManusRuntime, subscribeSafeAreaInsets } from "@/lib/_core/manus-runtime";
 import {
   reactionFromNotificationAction,
+  claimNewDeviceToken,
   registerPushNotifications,
   setupNotificationHandler,
   saveNotificationReaction,
@@ -219,27 +220,26 @@ function AuthGate() {
     }
   }, [firstSegment, isAuthRoute, loading, router, sessionNetworkError, user]);
 
+  const userId = user?.id;
+  const pushAttemptedForRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!user || Platform.OS === "web") return;
+    if (!userId) {
+      pushAttemptedForRef.current = null;
+      return;
+    }
+    if (Platform.OS === "web") return;
     let disposed = false;
-    let registrationStarted = false;
     let responseSubscription: { remove: () => void } | null = null;
     let tokenSubscription: { remove: () => void } | null = null;
 
     const registerPush = () => {
-      if (disposed || registrationStarted) return;
-      registrationStarted = true;
-      void registerPushNotifications(user.id).catch((error) => {
+      if (disposed || pushAttemptedForRef.current === userId) return;
+      pushAttemptedForRef.current = userId;
+      void registerPushNotifications(userId).catch((error) => {
         if (!disposed) console.warn("Push notifications unavailable:", error);
       });
     };
     const registrationTimer = setTimeout(registerPush, 1500);
-    const appStateSubscription = AppState.addEventListener("change", (nextState) => {
-      if (nextState === "active") {
-        registrationStarted = false;
-        registerPush();
-      }
-    });
 
     void import("expo-notifications").then((Notifications) => {
       if (disposed) return;
@@ -260,7 +260,7 @@ function AuthGate() {
         if (!claimNotificationResponseKey(responseKey)) return;
         const actionToken = data.actionToken;
         const reaction = reactionFromNotificationAction(response.actionIdentifier);
-        if (data.activityId && reaction) void saveNotificationReaction(data.activityId, reaction, user.id);
+        if (data.activityId && reaction) void saveNotificationReaction(data.activityId, reaction, userId);
 
         if (response.actionIdentifier === "ACCEPT_FRIEND" || response.actionIdentifier === "REJECT_FRIEND") {
           void Notifications.dismissNotificationAsync(response.notification.request.identifier).catch(() => undefined);
@@ -268,10 +268,10 @@ function AuthGate() {
 
         if (response.actionIdentifier === "CHAT_MARK_READ") {
           const peerId = data.senderId || data.chatId;
-          if (peerId) void applyLocalMarkChatRead(user.id, peerId);
+          if (peerId) void applyLocalMarkChatRead(userId, peerId);
           void (async () => {
-            const edge = await invokeNotificationAction({ actionToken, action: "mark_read", userId: user.id });
-            if (!edge.ok) await reportPushActionFailure(user.id, "mark_read", edge.reason ?? "failed");
+            const edge = await invokeNotificationAction({ actionToken, action: "mark_read", userId });
+            if (!edge.ok) await reportPushActionFailure(userId, "mark_read", edge.reason ?? "failed");
           })();
           void Notifications.dismissNotificationAsync(response.notification.request.identifier).catch(() => undefined);
           return;
@@ -280,7 +280,7 @@ function AuthGate() {
         if (response.actionIdentifier === Notifications.DEFAULT_ACTION_IDENTIFIER) {
           const route = routeForNotification(data);
           if (route && data.senderId && (data.screen === "chat" || data.directMessageId)) {
-            void prefetchNotificationChat(data.senderId, user.id).finally(() => router.push(route as never));
+            void prefetchNotificationChat(data.senderId, userId).finally(() => router.push(route as never));
           } else if (route) router.push(route as never);
           return;
         }
@@ -289,7 +289,7 @@ function AuthGate() {
           void (async () => {
             const edge = await invokeNotificationAction({ actionToken, action: "friend_accept" });
             if (!edge.ok && data.friendshipId) {
-              await respondToFriendRequest(data.friendshipId, "accepted", user.id);
+              await respondToFriendRequest(data.friendshipId, "accepted", userId);
             }
           })();
         }
@@ -297,7 +297,7 @@ function AuthGate() {
           void (async () => {
             const edge = await invokeNotificationAction({ actionToken, action: "friend_reject" });
             if (!edge.ok && data.friendshipId) {
-              await respondToFriendRequest(data.friendshipId, "rejected", user.id);
+              await respondToFriendRequest(data.friendshipId, "rejected", userId);
             }
           })();
         }
@@ -310,22 +310,22 @@ function AuthGate() {
               response.notification.request.identifier,
               response.actionIdentifier,
             );
-            await applyLocalOutboundChatMessage({ userId: user.id, peerId, body, clientMessageId });
+            await applyLocalOutboundChatMessage({ userId, peerId, body, clientMessageId });
             const edge = await invokeNotificationAction({
               actionToken,
               action: "reply",
               body,
               clientMessageId,
-              userId: user.id,
+              userId,
             });
-            const fallback = !edge.ok ? await sendDirectMessage(user.id, peerId, body, clientMessageId) : null;
+            const fallback = !edge.ok ? await sendDirectMessage(userId, peerId, body, clientMessageId) : null;
             if (fallback?.error) {
-              await reportPushActionFailure(user.id, "CHAT_REPLY", fallback.error.message ?? "send failed");
+              await reportPushActionFailure(userId, "CHAT_REPLY", fallback.error.message ?? "send failed");
               return;
             }
             if (fallback?.data) {
               await applyLocalOutboundChatMessage({
-                userId: user.id,
+                userId,
                 peerId,
                 body,
                 clientMessageId,
@@ -333,7 +333,7 @@ function AuthGate() {
                 createdAt: fallback.data.created_at,
               });
             }
-            await prefetchNotificationChat(peerId, user.id);
+            await prefetchNotificationChat(peerId, userId);
             await Notifications.dismissNotificationAsync(response.notification.request.identifier).catch(() => undefined);
           })();
         }
@@ -346,22 +346,22 @@ function AuthGate() {
               response.notification.request.identifier,
               response.actionIdentifier,
             );
-            await applyLocalOutboundChatMessage({ userId: user.id, peerId, body: quickMessage, clientMessageId });
+            await applyLocalOutboundChatMessage({ userId, peerId, body: quickMessage, clientMessageId });
             const edge = await invokeNotificationAction({
               actionToken,
               action: "brindar_reply",
               body: quickMessage,
               clientMessageId,
-              userId: user.id,
+              userId,
             });
-            const fallback = !edge.ok ? await sendDirectMessage(user.id, peerId, quickMessage, clientMessageId) : null;
+            const fallback = !edge.ok ? await sendDirectMessage(userId, peerId, quickMessage, clientMessageId) : null;
             if (fallback?.error) {
-              await reportPushActionFailure(user.id, "brindar_reply", fallback.error.message ?? "send failed");
+              await reportPushActionFailure(userId, "brindar_reply", fallback.error.message ?? "send failed");
               return;
             }
             if (fallback?.data) {
               await applyLocalOutboundChatMessage({
-                userId: user.id,
+                userId,
                 peerId,
                 body: quickMessage,
                 clientMessageId,
@@ -378,9 +378,10 @@ function AuthGate() {
         if (!disposed && response) handleNotificationResponse(response);
       });
       if (typeof Notifications.addPushTokenListener === "function") {
-        tokenSubscription = Notifications.addPushTokenListener(() => {
-          registrationStarted = false;
-          registerPush();
+        tokenSubscription = Notifications.addPushTokenListener((deviceToken) => {
+          // Registrar vuelve a emitir el mismo token: sin este filtro es un bucle infinito.
+          if (disposed || !claimNewDeviceToken(deviceToken.data)) return;
+          void registerPushNotifications(userId, { force: true }).catch(() => undefined);
         });
       }
     }).catch(() => undefined);
@@ -388,11 +389,10 @@ function AuthGate() {
     return () => {
       disposed = true;
       clearTimeout(registrationTimer);
-      appStateSubscription.remove();
       responseSubscription?.remove();
       tokenSubscription?.remove();
     };
-  }, [router, user]);
+  }, [router, userId]);
 
   if (loading) {
     if (Platform.OS !== "web") return null;

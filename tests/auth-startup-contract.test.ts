@@ -14,8 +14,8 @@ describe("auth startup guard", () => {
 
   it("does not register push notifications synchronously during login navigation", () => {
     expect(layout).toContain("setTimeout(registerPush, 1500)");
-    expect(layout).toContain("let registrationStarted = false");
+    expect(layout).toContain("const pushAttemptedForRef = useRef<string | null>(null)");
     expect(layout).toContain("const registerPush = () => {");
-    expect(layout).toContain("if (disposed || registrationStarted) return;");
+    expect(layout).toContain("if (disposed || pushAttemptedForRef.current === userId) return;");
   });
 });

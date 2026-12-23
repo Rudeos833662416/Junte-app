@@ -36,7 +36,7 @@ export function PermissionsOnboarding() {
         Alert.alert("Ubicación no activada", "No se pudo obtener el permiso de ubicación. Puedes activarlo después desde Perfil.");
       }
 
-      const token = await registerPushNotifications(user.id);
+      const token = await registerPushNotifications(user.id, { force: true });
       if (!token) {
         const diagnostic = await getPushRegistrationDiagnostic(user.id);
         const stage = diagnostic?.stage ?? "registro del dispositivo";
