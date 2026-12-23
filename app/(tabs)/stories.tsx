@@ -192,12 +192,12 @@ function SegmentedStoryRing({ stories, avatarUrl, initial, colors, viewedStoryId
   );
 }
 
-export default function StoriesScreen({ embedded = false, requestedUserId: embeddedUserId, requestedStoryId: embeddedStoryId, onViewerClose, onUnseenCountChange }: { embedded?: boolean; requestedUserId?: string | null; requestedStoryId?: string | null; onViewerClose?: () => void; onUnseenCountChange?: (count: number) => void }) {
+export default function StoriesScreen({ embedded = false, bar = false, requestedUserId: embeddedUserId, requestedStoryId: embeddedStoryId, onViewerClose, onUnseenCountChange }: { embedded?: boolean; bar?: boolean; requestedUserId?: string | null; requestedStoryId?: string | null; onViewerClose?: () => void; onUnseenCountChange?: (count: number) => void }) {
   const colors = useColors();
   const { user } = useAuth({ autoFetch: true });
   const { userId: routeUserId, storyId: routeStoryId, shareText: routeShareText } = useLocalSearchParams<{ userId?: string; storyId?: string; shareText?: string }>();
-  const requestedUserId = embeddedUserId ?? routeUserId;
-  const requestedStoryId = embeddedStoryId ?? routeStoryId;
+  const requestedUserId = bar ? undefined : embeddedUserId ?? routeUserId;
+  const requestedStoryId = bar ? undefined : embeddedStoryId ?? routeStoryId;
   const shareText = typeof routeShareText === "string" ? routeShareText : undefined;
   const router = useRouter();
   const insets = useSafeAreaInsets();
@@ -750,7 +750,7 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
     // Solo `stories`: las reacciones se leen al abrir "Visto por" y los perfiles se
     // actualizan al volver a la app o con pull-to-refresh (evita recargas por cada cambio ajeno).
     const channel = supabase
-      .channel(`tragos-sociales-stories-${storyUserId}`)
+      .channel(`tragos-sociales-stories-${storyUserId}-${bar ? "bar" : "list"}`)
       .on("postgres_changes", { event: "*", schema: "public", table: "stories" }, () => scheduleStoriesRefreshRef.current())
       .subscribe((status) => {
         // Al (re)conectar se pierden los eventos ocurridos sin red: se concilia con una carga.
@@ -1586,6 +1586,40 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
     <Text style={{ marginTop: 18, marginBottom: 4, fontSize: 13, fontWeight: "700", color: colors.muted }}>{label}</Text>
   );
 
+  // ───────────────────────── Barra horizontal (Inicio) ─────────────────────────
+  const renderBarItem = (key: string, label: string, ring: React.ReactNode, onPress: () => void, caption?: string) => (
+    <Pressable key={key} onPress={onPress} accessibilityRole="button" accessibilityLabel={label} style={({ pressed }) => ({ width: 72, alignItems: "center", opacity: pressed ? 0.7 : 1 })}>
+      {ring}
+      <Text numberOfLines={1} style={{ marginTop: 6, fontSize: 12, color: colors.foreground }}>{label}</Text>
+      {caption ? <Text numberOfLines={1} style={{ fontSize: 11, color: colors.muted }}>{caption}</Text> : null}
+    </Pressable>
+  );
+
+  const renderBar = () => {
+    const hasRealStories = Boolean(selfGroup?.stories.some((story) => story.id > 0));
+    const caption = failedUpload ? "Reintentar" : activeUpload ? `${Math.round(activeUpload.progress * 100)}%` : "Subir";
+    return (
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 10, paddingHorizontal: 12, paddingVertical: 8 }}>
+        {renderBarItem("self", "Tu historia", (
+          <View>
+            <SegmentedStoryRing stories={selfGroup?.stories ?? []} avatarUrl={selfGroup?.avatarUrl ?? selfAvatarUrl} initial={(user?.name?.[0] ?? "Y").toUpperCase()} colors={colors} viewedStoryIds={viewedStoryIds} empty={!hasRealStories} failed={Boolean(failedUpload)} uploading={!hasRealStories} size={64} />
+            <View pointerEvents="none" style={{ position: "absolute", top: -2, right: -6, borderRadius: 10, paddingHorizontal: 6, paddingVertical: 1, backgroundColor: colors.surface }}>
+              <Text style={{ fontSize: 10, fontWeight: "700", color: colors.foreground }}>Tú</Text>
+            </View>
+            <Pressable onPress={failedUpload ? handleSelfRowPress : openComposeSheet} accessibilityRole="button" accessibilityLabel="Añadir estado" hitSlop={10} style={{ position: "absolute", right: -2, bottom: -2, width: 24, height: 24, borderRadius: 12, alignItems: "center", justifyContent: "center", backgroundColor: colors.primary, borderWidth: 2, borderColor: colors.background }}>
+              <IconSymbol name={failedUpload ? "xmark" : "plus"} size={12} color="#FFFFFF" />
+            </Pressable>
+          </View>
+        ), handleSelfRowPress, caption)}
+        {[...recentFriendGroups, ...viewedFriendGroups].map((group) =>
+          renderBarItem(group.userId, group.userName.split(" ")[0], (
+            <SegmentedStoryRing stories={group.stories} avatarUrl={group.avatarUrl} initial={(group.userName[0] ?? "?").toUpperCase()} colors={colors} viewedStoryIds={viewedStoryIds} size={64} />
+          ), () => openViewer(group, { preferUnseen: true })),
+        )}
+      </ScrollView>
+    );
+  };
+
   // ───────────────────────── Render ─────────────────────────
   const barProgressWidth = progress.interpolate({ inputRange: [0, 1], outputRange: ["0%", "100%"] });
   const dragScale = dragY.interpolate({ inputRange: [0, 400], outputRange: [1, 0.86], extrapolate: "clamp" });
@@ -1596,8 +1630,11 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
   const footerBottom = isKeyboardVisible ? keyboardHeight + 8 : Math.max(insets.bottom + 10, 20);
   const activeFont = resolveStoryFont(activeStory?.text_font_family);
 
+  const Container = bar ? View : ScreenContainer;
+
   return (
-    <ScreenContainer className={embedded ? "flex-1" : "px-5 pt-3"}>
+    <Container {...(bar ? {} : { className: embedded ? "flex-1" : "px-5 pt-3" })}>
+      {bar ? renderBar() : (
       <ScrollView contentContainerStyle={{ paddingBottom: embedded ? 32 : 120 }} showsVerticalScrollIndicator={false} refreshControl={<RefreshControl refreshing={isRefreshing} onRefresh={() => void handleRefresh()} tintColor={colors.primary} colors={[colors.primary]} />}>
         <View className="mb-3 flex-row items-start justify-between">
           <View>
@@ -1646,8 +1683,9 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
           </>
         )}
       </ScrollView>
+      )}
 
-      {!embedded ? (
+      {!embedded && !bar ? (
         <View pointerEvents="box-none" style={{ position: "absolute", right: 4, bottom: 20, alignItems: "center", gap: 14 }}>
           <Pressable onPress={() => chooseComposeOption("text")} accessibilityRole="button" accessibilityLabel="Crear estado de texto" style={{ width: 46, height: 46, borderRadius: 23, alignItems: "center", justifyContent: "center", backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, shadowColor: "#000", shadowOpacity: 0.18, shadowRadius: 6, shadowOffset: { width: 0, height: 2 }, elevation: 4 }}>
             <Text style={{ fontSize: 20 }}>✏️</Text>
@@ -1921,6 +1959,6 @@ export default function StoriesScreen({ embedded = false, requestedUserId: embed
           onPublish={(r) => void publishFromVideoEditor(r)}
         />
       ) : null}
-    </ScreenContainer>
+    </Container>
   );
 }

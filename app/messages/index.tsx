@@ -63,7 +63,7 @@ function sortByLastAtDesc(list: Conversation[]): Conversation[] {
   );
 }
 
-export default function MessagesInboxScreen({ embedded = false }: { embedded?: boolean }) {
+export default function MessagesInboxScreen({ embedded = false, asTab = false }: { embedded?: boolean; asTab?: boolean }) {
   const colors = useColors();
   const { user } = useAuth({ autoFetch: true });
   const userId = user?.id;
@@ -339,17 +339,19 @@ export default function MessagesInboxScreen({ embedded = false }: { embedded?: b
     <ScreenContainer className={embedded ? "flex-1" : "p-5"}>
       {!embedded ? (
         <View className="mb-4 flex-row items-center gap-3">
-          <Pressable
-            onPress={() => router.back()}
-            hitSlop={12}
-            accessibilityRole="button"
-            accessibilityLabel="Volver"
-            style={{ minWidth: 44, minHeight: 44, justifyContent: "center" }}
-          >
-            <Text className="text-2xl" style={{ color: colors.primary }}>
-              ‹
-            </Text>
-          </Pressable>
+          {!asTab ? (
+            <Pressable
+              onPress={() => router.back()}
+              hitSlop={12}
+              accessibilityRole="button"
+              accessibilityLabel="Volver"
+              style={{ minWidth: 44, minHeight: 44, justifyContent: "center" }}
+            >
+              <Text className="text-2xl" style={{ color: colors.primary }}>
+                ‹
+              </Text>
+            </Pressable>
+          ) : null}
           <Text className="text-2xl font-bold text-foreground">Mensajes</Text>
         </View>
       ) : null}

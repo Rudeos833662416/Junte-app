@@ -6,14 +6,14 @@ import { useAppRefresh } from "@/lib/app-refresh";
 import { mapProfileAvatarLoader } from "@/lib/map-profile-avatar-client";
 import { supabase } from "@/lib/supabase";
 import { clearProfileLocation } from "@/lib/location-sharing";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { IconSymbol } from "@/components/ui/icon-symbol";
 import * as Haptics from "expo-haptics";
 import * as ImagePicker from "expo-image-picker";
 import * as ImageManipulator from "expo-image-manipulator";
 import { Image as ExpoImage } from "expo-image";
 import { uploadUriToStorage, verifyPublicStorageUrl } from "@/lib/media-upload";
-import { router } from "expo-router";
+import { router, useLocalSearchParams } from "expo-router";
 import { ThoughtBubble, THOUGHT_MAX } from "@/components/thought-bubble";
 import { useThemeContext } from "@/lib/theme-provider";
 import { useKeyboardInset } from "@/hooks/use-keyboard-inset";
@@ -55,6 +55,13 @@ export default function ProfileScreen() {
   const colors = useColors();
   const { bottomInset, isKeyboardVisible } = useKeyboardInset();
   const { colorScheme, setColorScheme } = useThemeContext();
+  // Desde el menú lateral: desplazar hasta Apariencia / Privacidad.
+  const { section, t } = useLocalSearchParams<{ section?: string; t?: string }>();
+  const scrollRef = useRef<ScrollView>(null);
+  const [settingsY, setSettingsY] = useState<number | null>(null);
+  useEffect(() => {
+    if (section === "ajustes" && settingsY !== null) scrollRef.current?.scrollTo({ y: settingsY, animated: true });
+  }, [section, settingsY, t]);
   const { user, loading: authLoading, logout } = useAuth({ autoFetch: true });
   const { revision } = useAppRefresh();
   const [locationSharing, setLocationSharing] = useState(true);
@@ -345,6 +352,7 @@ export default function ProfileScreen() {
         keyboardVerticalOffset={Platform.OS === "ios" ? 8 : 0}
       >
         <ScrollView
+          ref={scrollRef}
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={{ flexGrow: 1, paddingBottom: 48 }}
           showsVerticalScrollIndicator={false}
@@ -477,6 +485,7 @@ export default function ProfileScreen() {
           </View>
 
           <View
+            onLayout={(event) => setSettingsY(event.nativeEvent.layout.y)}
             className="mb-4 rounded-2xl border p-4"
             style={{ borderColor: colors.border, backgroundColor: colors.surface }}
           >

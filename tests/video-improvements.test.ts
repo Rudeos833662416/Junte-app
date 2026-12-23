@@ -45,6 +45,6 @@ describe("mejoras confirmadas fuera del visor de Estados", () => {
   });
 
   it("mantiene contraste explícito en el control principal de Inicio", () => {
-    expect(drinkCircle).toContain("colors.onPrimary");
+    expect(drinkCircle).toContain('color: "#FFFFFF"');
   });
 });

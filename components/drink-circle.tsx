@@ -215,7 +215,7 @@ export function DrinkCircle({
             numberOfLines={1}
             style={{
               marginTop: 4,
-              color: colors.onPrimary,
+              color: "#FFFFFF",
               fontWeight: "800",
               fontSize: 15,
               maxWidth: SIZE - 36,
@@ -227,7 +227,7 @@ export function DrinkCircle({
           <Text
             style={{
               marginTop: 2,
-              color: `${colors.onPrimary}CC`,
+              color: "#FFFFFF",
               fontSize: 11,
               fontWeight: "600",
             }}
@@ -248,23 +248,11 @@ export function DrinkCircle({
         {active ? "¡Brindando!" : "Toca para brindar"}
       </Text>
 
-      {!active ? (
-        <Text
-          style={{
-            marginTop: 6,
-            fontSize: 11,
-          color: colors.muted,
-            textAlign: "center",
-            maxWidth: 220,
-          }}
-        >
-          Desliza ↑↓ para cambiar el tipo · ←→ para cambiar la variedad
-        </Text>
-      ) : (
+      {active ? (
         <Pressable onPress={onToggle} disabled={disabled} hitSlop={8} style={{ marginTop: 4 }}>
           <Text style={{ fontSize: 12, color: colors.muted }}>Toca de nuevo para terminar</Text>
         </Pressable>
-      )}
+      ) : null}
     </View>
   );
 }

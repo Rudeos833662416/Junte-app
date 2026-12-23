@@ -6,7 +6,7 @@ import * as Location from "expo-location";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { HapticTab } from "@/components/haptic-tab";
-import { IconSymbol } from "@/components/ui/icon-symbol";
+import Ionicons from "@expo/vector-icons/Ionicons";
 import { useColors } from "@/hooks/use-colors";
 import { useAuth } from "@/hooks/use-auth";
 import { supabase } from "@/lib/supabase";
@@ -66,7 +66,7 @@ export default function TabLayout() {
   const router = useRouter();
   const bottomPadding = Platform.OS === "web" ? 12 : Math.max(insets.bottom, 8);
   const tabBarHeight = 56 + bottomPadding;
-  const swipeRoutes = ["/(tabs)", "/(tabs)/friends", "/(tabs)/map", "/(tabs)/events", "/(tabs)/profile"] as const;
+  const swipeRoutes = ["/(tabs)", "/(tabs)/friends", "/(tabs)/map", "/(tabs)/inbox", "/(tabs)/events"] as const;
   const currentTabIndex = Math.max(0, swipeRoutes.findIndex((route) => pathname === route || (route === "/(tabs)" && pathname === "/")));
   const currentTabIndexRef = useRef(currentTabIndex);
   currentTabIndexRef.current = currentTabIndex;
@@ -96,7 +96,7 @@ export default function TabLayout() {
       <Tabs
       screenOptions={{
         tabBarActiveTintColor: colors.primary,
-        tabBarInactiveTintColor: colors.muted,
+        tabBarInactiveTintColor: colors.foreground,
         headerShown: false,
         lazy: true,
         freezeOnBlur: true,
@@ -106,8 +106,10 @@ export default function TabLayout() {
           paddingBottom: bottomPadding,
           height: tabBarHeight,
           backgroundColor: colors.surface,
-          borderTopColor: colors.border,
-          borderTopWidth: 1,
+          borderTopWidth: 0,
+          borderTopLeftRadius: 22,
+          borderTopRightRadius: 22,
+          overflow: "visible",
           elevation: 12,
           shadowColor: colors.abyss,
           shadowOpacity: 0.18,
@@ -120,21 +122,32 @@ export default function TabLayout() {
         name="index"
         options={{
           title: "Inicio",
-          tabBarIcon: ({ color }) => <IconSymbol size={28} name="house.fill" color={color} />,
+          tabBarIcon: ({ color }) => <Ionicons size={26} name="home-outline" color={color} />,
         }}
       />
       <Tabs.Screen
         name="friends"
         options={{
           title: "Amigos",
-          tabBarIcon: ({ color }) => <IconSymbol size={28} name="person.2.fill" color={color} />,
+          tabBarIcon: ({ color }) => <Ionicons size={26} name="people-outline" color={color} />,
         }}
       />
       <Tabs.Screen
         name="map"
         options={{
           title: "Mapa",
-          tabBarIcon: ({ color }) => <IconSymbol size={28} name="map.fill" color={color} />,
+          tabBarIcon: () => (
+            <View style={{ width: 52, height: 52, marginTop: -26, borderRadius: 26, alignItems: "center", justifyContent: "center", backgroundColor: colors.primary }}>
+              <Ionicons size={28} name="location-outline" color="#17120E" />
+            </View>
+          ),
+        }}
+      />
+      <Tabs.Screen
+        name="inbox"
+        options={{
+          title: "Chat",
+          tabBarIcon: ({ color }) => <Ionicons size={26} name="chatbubble-ellipses-outline" color={color} />,
         }}
       />
       <Tabs.Screen
@@ -148,7 +161,7 @@ export default function TabLayout() {
         name="events"
         options={{
           title: "Eventos",
-          tabBarIcon: ({ color }) => <IconSymbol size={28} name="calendar" color={color} />,
+          tabBarIcon: ({ color }) => <Ionicons size={26} name="ticket-outline" color={color} />,
         }}
       />
       <Tabs.Screen
@@ -158,8 +171,8 @@ export default function TabLayout() {
       <Tabs.Screen
         name="profile"
         options={{
+          href: null,
           title: "Perfil",
-          tabBarIcon: ({ color }) => <IconSymbol size={28} name="person.fill" color={color} />,
         }}
       />
       </Tabs>

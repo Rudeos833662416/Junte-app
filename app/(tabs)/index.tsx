@@ -1,5 +1,8 @@
 import { ScreenContainer } from "@/components/screen-container";
 import { DrinkCircle } from "@/components/drink-circle";
+import { SideMenu } from "@/components/side-menu";
+import StoriesScreen from "@/app/(tabs)/stories";
+import Ionicons from "@expo/vector-icons/Ionicons";
 import { ActivityUnreadBadge } from "@/components/activity-unread-badge";
 import { IconSymbol } from "@/components/ui/icon-symbol";
 import { useAuth } from "@/hooks/use-auth";
@@ -43,6 +46,7 @@ export default function HomeScreen() {
   const [visibilityMenuOpen, setVisibilityMenuOpen] = useState(false);
   const [exceptPickerOpen, setExceptPickerOpen] = useState(false);
   const hasLoadedHomeOnce = useRef(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const prefetchedStoryUrlsRef = useRef(new Set<string>());
 
 
@@ -280,14 +284,16 @@ export default function HomeScreen() {
   const isCheckedIn = Boolean(activeCheckin);
 
   return (
-    <ScreenContainer className="p-0">
+    <ScreenContainer className="p-0" edges={["left", "right"]}>
+      {/* Mapa decorativo de fondo (imagen estática: sin coste de mapa nativo) */}
+      <Image
+        source={require("@/assets/images/home-map-bg.jpg")}
+        style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, opacity: colorScheme === "light" ? 0.14 : 1 }}
+        contentFit="cover"
+        accessible={false}
+      />
       <View style={{ flex: 1 }}>
-        <View
-          style={{
-            paddingTop: insets.top,
-            backgroundColor: colors.background,
-          }}
-        >
+        <View style={{ paddingTop: insets.top }}>
           <View
             style={{
               height: 56,
@@ -307,6 +313,15 @@ export default function HomeScreen() {
               contentFit="contain"
               accessibilityLabel="Junta2"
             />
+            <Pressable
+              onPress={() => setMenuOpen(true)}
+              accessibilityRole="button"
+              accessibilityLabel="Abrir menú"
+              hitSlop={8}
+              style={({ pressed }) => ({ position: "absolute", left: 10, width: 44, height: 44, borderRadius: 22, alignItems: "center", justifyContent: "center", backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, opacity: pressed ? 0.7 : 1 })}
+            >
+              <Ionicons name="menu" size={24} color={colors.foreground} />
+            </Pressable>
             <Pressable
               onPress={() => {
                 void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined);
@@ -334,6 +349,7 @@ export default function HomeScreen() {
               <ActivityUnreadBadge />
             </Pressable>
           </View>
+          <StoriesScreen bar />
         </View>
         <ScrollView contentContainerStyle={{ flexGrow: 1, padding: 24 }} showsVerticalScrollIndicator={false}>
           <View className="flex-1 justify-center gap-7">
@@ -341,17 +357,15 @@ export default function HomeScreen() {
               <Text className="text-4xl font-bold text-foreground">
                 {isCheckedIn ? "¡Brindis activo!" : "¿Dónde estás?"}
               </Text>
-              <Text className="text-center text-base text-muted">
-                {isCheckedIn
-                  ? "Brindando desde tu ubicación actual"
-                  : "Notifica a tus amigos dónde estás tomando algo"}
-              </Text>
+              {isCheckedIn ? (
+                <Text className="text-center text-base text-muted">Brindando desde tu ubicación actual</Text>
+              ) : null}
             </View>
 
           <View className="items-center">
             {!isCheckedIn ? (
               <View style={{ width: "100%", alignItems: "center", marginBottom: 12, zIndex: 40 }}>
-                <View style={{ position: "relative", alignItems: "center" }}>
+                <View style={{ position: "relative", alignItems: "center", transform: [{ translateX: 64 }] }}>
                   <Pressable
                     onPress={() => {
                       setVisibilityMenuOpen((open) => !open);
@@ -510,11 +524,9 @@ export default function HomeScreen() {
                 onPress={() => router.push("/(tabs)/map")}
                 style={({ pressed }) => ({
                   alignItems: "center",
-                  borderRadius: 12,
-                  borderColor: colors.border,
-                  borderWidth: 1,
-                  paddingVertical: 12,
-                  backgroundColor: `${colors.surface}E8`,
+                  borderRadius: 14,
+                  paddingVertical: 14,
+                  backgroundColor: colorScheme === "light" ? colors.surface : "#0D0D0D",
                   opacity: pressed ? 0.7 : 1,
                 })}
               >
@@ -524,6 +536,7 @@ export default function HomeScreen() {
           </View>
         </ScrollView>
       </View>
+      <SideMenu visible={menuOpen} onClose={() => setMenuOpen(false)} />
     </ScreenContainer>
   );
 }

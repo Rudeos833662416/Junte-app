@@ -59,15 +59,14 @@ describe("Navegación y consistencia visual", () => {
     expect(tabsSource).toContain("PanResponder.create");
     expect(tabsSource).toContain("/(tabs)/friends");
     expect(tabsSource).toContain("/(tabs)/map");
-    expect(tabsSource).toContain("/(tabs)/activity");
-    expect(tabsSource).toContain("/(tabs)/profile");
+    expect(tabsSource).toContain("/(tabs)/inbox");
     expect(tabsSource).toContain("/(tabs)/events");
     expect(tabsSource).toContain('title: "Eventos"');
     expect(tabsSource).toContain("router.replace(nextRoute)");
   });
 
-  it("usa el icono de calendario compartido en el tab Eventos y no duplica el botón en Home", () => {
-    expect(tabsSource).toContain('name="calendar"');
+  it("usa el icono de entrada en el tab Eventos y no duplica el botón en Home", () => {
+    expect(tabsSource).toContain('name="ticket-outline"');
     expect(homeSource).not.toContain('IconSymbol name="calendar"');
     expect(iconSource).toContain('"calendar": "event"');
   });
