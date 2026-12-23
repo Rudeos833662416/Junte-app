@@ -6,6 +6,7 @@ import { ThoughtBubble } from "@/components/thought-bubble";
 import { ScreenContainer } from "@/components/screen-container";
 import { useColors } from "@/hooks/use-colors";
 import { useAuth } from "@/hooks/use-auth";
+import { blockErrorMessage, setUserBlocked } from "@/lib/blocking";
 import { supabase } from "@/lib/supabase";
 import { IconSymbol } from "@/components/ui/icon-symbol";
 import { Image as ExpoImage } from "expo-image";
@@ -155,24 +156,12 @@ export default function PublicProfileScreen() {
         text: "Bloquear",
         style: "destructive",
         onPress: async () => {
-          const { data, error } = await supabase.rpc("set_friendship_status", {
-            p_friendship_id: friendship.id,
-            p_status: "blocked",
-          });
-          if (error) {
-            const friendshipChanged = error.code === "42501" || error.message.includes("friendship_not_found_or_forbidden");
-            if (friendshipChanged) {
-              setFriendship(null);
-              void loadProfile();
-              return Alert.alert("La amistad cambió", "La amistad ya no está disponible. Actualizamos el perfil; si quieres, puedes enviar una nueva solicitud.");
-            }
-            return Alert.alert("No se pudo bloquear", "No pudimos completar esta acción. Inténtalo de nuevo.");
+          try {
+            await setUserBlocked(profile!.id, true);
+          } catch (error) {
+            return Alert.alert("No se pudo bloquear", blockErrorMessage(error));
           }
-          const saved = data as { id: number; user_id: string; friend_id: string; status: string } | null;
-          if (!saved || saved.status !== "blocked") {
-            return Alert.alert("No se pudo confirmar", "Supabase no confirmó el bloqueo. Inténtalo de nuevo.");
-          }
-          setFriendship(saved);
+          setFriendship({ ...friendship, status: "blocked" });
           Alert.alert("Usuario bloqueado", "No podrá enviarte nuevas solicitudes.");
         },
       },
@@ -186,13 +175,12 @@ export default function PublicProfileScreen() {
       {
         text: "Desbloquear",
         onPress: async () => {
-          const { error } = await supabase
-            .from("friendships")
-            .delete()
-            .eq("id", friendship.id)
-            .eq("status", "blocked")
-            .or(`user_id.eq.${userId},friend_id.eq.${userId}`);
-          if (error) return Alert.alert("No se pudo desbloquear", error.message);
+          try {
+            const state = await setUserBlocked(profile!.id, false);
+            if (state === "them") return Alert.alert("No se pudo desbloquear", "Este bloqueo no lo hiciste tú.");
+          } catch (error) {
+            return Alert.alert("No se pudo desbloquear", blockErrorMessage(error));
+          }
           setFriendship(null);
           Alert.alert("Usuario desbloqueado", "Ahora puedes enviar una nueva solicitud si lo deseas.");
         },

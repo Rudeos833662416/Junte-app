@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import MaterialIcons from "@expo/vector-icons/MaterialIcons";
-import { formatVoiceTime } from "@/components/chat-message-media";
+import { formatVoiceTime } from "@/components/chat-voice-player";
 
 type Props = {
   startedAt: number | null;

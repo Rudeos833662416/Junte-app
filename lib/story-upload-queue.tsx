@@ -64,6 +64,8 @@ type StoryUploadQueueOptions = {
    */
   isOffline?: () => Promise<boolean>;
   now?: () => number;
+  /** El envío se descartó mientras terminaba de subirse: hay que retirar lo que llegó a publicarse. */
+  onDiscardedAfterUpload?: (job: StoryUploadJob) => Promise<void>;
 };
 
 export const STORY_UPLOAD_QUEUE_KEY = "story-upload-queue:v1";
@@ -97,6 +99,7 @@ export class StoryUploadQueue {
   private readonly executor: StoryUploadExecutor;
   private readonly isOffline?: () => Promise<boolean>;
   private readonly now: () => number;
+  private readonly onDiscardedAfterUpload: (job: StoryUploadJob) => Promise<void>;
   private readonly jobs = new Map<string, StoryUploadJob>();
   private readonly listeners = new Set<QueueListener>();
   private hydrated = false;
@@ -109,6 +112,7 @@ export class StoryUploadQueue {
     this.executor = options.executor ?? defaultStoryUploadExecutor;
     this.isOffline = options.isOffline;
     this.now = options.now ?? (() => Date.now());
+    this.onDiscardedAfterUpload = options.onDiscardedAfterUpload ?? removePublishedStory;
   }
 
   async hydrate() {
@@ -306,7 +310,11 @@ export class StoryUploadQueue {
             current.updatedAt = this.now();
             this.emit();
           });
-          if (!this.jobs.has(next.id)) continue; // descartado mientras se subía
+          if (!this.jobs.has(next.id)) {
+            // Descartado mientras se subía.
+            await this.onDiscardedAfterUpload(next).catch((error: unknown) => console.warn("[stories] no se pudo retirar un envío descartado:", error));
+            continue;
+          }
           next.status = "completed";
           next.progress = 1;
           next.error = null;
@@ -337,6 +345,12 @@ export class StoryUploadQueue {
       this.running = false;
     }
   }
+}
+
+async function removePublishedStory(job: StoryUploadJob) {
+  const { supabase } = await import("./supabase");
+  const { error } = await supabase.from("stories").delete().eq("client_id", job.id).eq("user_id", job.userId);
+  if (error) throw error;
 }
 
 async function defaultStoryUploadExecutor(job: StoryUploadJob, onProgress: (progress: number) => void) {

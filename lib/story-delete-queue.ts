@@ -18,7 +18,9 @@ async function defaultRunner(storyId: number): Promise<StoryDeleteError> {
 
 export class StoryDeleteQueue {
   private readonly pendingByUser = new Map<string, Set<number>>();
-  private readonly flushing = new Set<string>();
+  private readonly flushing = new Map<string, Promise<{ deleted: number[]; rejected: number[] }>>();
+  /** Borrados confirmados: una carga iniciada antes no debe volver a mostrarlos. */
+  private readonly deletedByUser = new Map<string, Set<number>>();
   private readonly listeners = new Set<() => void>();
 
   constructor(
@@ -60,6 +62,9 @@ export class StoryDeleteQueue {
 
   pending(userId: string) { return new Set(this.set(userId)); }
 
+  /** Pendientes y ya borrados: nada de esto debe verse aunque lo devuelva una respuesta atrasada. */
+  hidden(userId: string) { return new Set([...this.set(userId), ...(this.deletedByUser.get(userId) ?? [])]); }
+
   async add(userId: string, storyId: number) {
     if (storyId <= 0) return;
     this.set(userId).add(storyId);
@@ -74,15 +79,27 @@ export class StoryDeleteQueue {
   }
 
   async flush(userId: string): Promise<{ deleted: number[]; rejected: number[] }> {
+    // Si ya hay un envío en curso se espera y se repite: quien llama necesita el resultado de SU borrado.
+    while (this.flushing.has(userId)) await this.flushing.get(userId);
+    const promise = this.run(userId);
+    this.flushing.set(userId, promise);
+    try {
+      return await promise;
+    } finally {
+      this.flushing.delete(userId);
+    }
+  }
+
+  private async run(userId: string) {
     const result = { deleted: [] as number[], rejected: [] as number[] };
-    if (this.flushing.has(userId)) return result;
-    this.flushing.add(userId);
     try {
       for (const storyId of [...this.set(userId)]) {
         const error = await this.runner(storyId);
         if (!error) {
           this.set(userId).delete(storyId);
           result.deleted.push(storyId);
+          const deleted = this.deletedByUser.get(userId) ?? new Set<number>();
+          this.deletedByUser.set(userId, deleted.add(storyId));
         } else if (error.code) {
           this.set(userId).delete(storyId);
           result.rejected.push(storyId);
@@ -92,7 +109,6 @@ export class StoryDeleteQueue {
         await this.persist(userId);
       }
     } finally {
-      this.flushing.delete(userId);
       this.emit();
     }
     await this.persist(userId);

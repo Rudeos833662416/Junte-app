@@ -38,10 +38,9 @@ describe("mejoras confirmadas fuera del visor de Estados", () => {
   });
 
   it("verifica que bloquear haya sido persistido por Supabase", () => {
-    expect(profile).toContain("set_friendship_status");
-    expect(profile).toContain("status: \"blocked\"");
-    expect(profile).toContain("friendship_not_found_or_forbidden");
-    expect(profile).toContain("La amistad ya no está disponible");
+    expect(profile).toContain("await setUserBlocked(profile!.id, true)");
+    expect(profile).toContain("blockErrorMessage(error)");
+    expect(readFileSync("lib/blocking.ts", "utf8")).toContain('supabase.rpc("set_user_blocked"');
   });
 
   it("mantiene contraste explícito en el control principal de Inicio", () => {

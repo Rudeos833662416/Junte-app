@@ -1,4 +1,5 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { advanceStatus, messageStatus, type MessageStatus } from "./message-status";
 
 export type ChatMessageKind = "text" | "story_reaction" | "story_reply" | "story_quick_reaction";
 
@@ -32,7 +33,7 @@ export type CachedChatMessage = {
   reactions?: Record<string, string>;
 };
 
-export type InboxLastStatus = "sending" | "sent" | "delivered" | "read" | "failed";
+export type InboxLastStatus = MessageStatus;
 
 export type CachedConversation = {
   otherId: string;
@@ -202,6 +203,7 @@ export async function hydrateChatStore(scope: string) {
     draftsByPeerId.clear();
     hydratedPeers.clear();
     dirtyPeers.clear();
+    removedConversations.clear();
     inboxDirty = false;
     draftsDirty = false;
     hydratedScope = null;
@@ -319,17 +321,7 @@ export function syncInboxPreview(otherId: string, messages: readonly CachedChatM
     inboxCache = inboxCache.filter((item) => item.otherId !== otherId);
   } else {
     const fromMe = last.sender_id === myUserId;
-    const lastStatus: InboxLastStatus | null = !fromMe
-      ? null
-      : last.mutationStatus === "failed"
-        ? "failed"
-        : last.pending
-          ? "sending"
-          : last.read_at
-            ? "read"
-            : last.delivered_at
-              ? "delivered"
-              : "sent";
+    const lastStatus = fromMe ? messageStatus(last) : null;
     inboxCache = inboxCache
       .map((item) =>
         item.otherId === otherId
@@ -348,6 +340,86 @@ export function syncInboxPreview(otherId: string, messages: readonly CachedChatM
   inboxDirty = true;
   schedulePersist();
   notifyInboxListeners();
+}
+
+/**
+ * Conversaciones eliminadas en este dispositivo y la fecha de su último mensaje. Evita que una
+ * recarga iniciada antes de eliminarlas (o un evento atrasado) las devuelva a la lista.
+ */
+const removedConversations = new Map<string, string>();
+
+export function isRemovedConversation(otherId: string, lastAt: string) {
+  const removedAt = removedConversations.get(otherId);
+  return removedAt !== undefined && lastAt <= removedAt;
+}
+
+/** Quita la conversación de memoria y disco. Devuelve cómo restaurarla si el servidor falla. */
+export function removeCachedConversation(otherId: string) {
+  const conversation = inboxCache.find((item) => item.otherId === otherId);
+  const messages = conversationCache.get(otherId) ?? [];
+  const draft = draftsByPeerId.get(otherId);
+  const lastAt = [conversation?.lastAt, messages[0]?.created_at].filter((value): value is string => Boolean(value)).sort().pop();
+  if (lastAt) removedConversations.set(otherId, lastAt);
+  setCachedConversation(otherId, []);
+  clearDraft(otherId);
+  setCachedInbox(inboxCache.filter((item) => item.otherId !== otherId));
+  return () => {
+    removedConversations.delete(otherId);
+    setCachedConversation(otherId, messages);
+    if (draft) setDraft(otherId, draft);
+    if (conversation && !inboxCache.some((item) => item.otherId === otherId)) {
+      setCachedInbox([...inboxCache, conversation].sort((a, b) => (a.lastAt < b.lastAt ? 1 : -1)));
+    }
+  };
+}
+
+/**
+ * Une la bandeja del servidor con la local. `before` es la bandeja al empezar la petición: lo que
+ * cambió después (Realtime) se conserva, y lo que el servidor ya no devuelve desaparece.
+ */
+export function mergeInboxFromServer(
+  current: readonly CachedConversation[],
+  incoming: readonly CachedConversation[],
+  before: readonly CachedConversation[],
+  pageSize: number,
+): CachedConversation[] {
+  const previous = new Map(before.map((item) => [item.otherId, item]));
+  const local = new Map(current.map((item) => [item.otherId, item]));
+  const result = new Map<string, CachedConversation>();
+  for (const server of incoming) {
+    if (isRemovedConversation(server.otherId, server.lastAt)) continue;
+    const existing = local.get(server.otherId);
+    if (!existing) {
+      result.set(server.otherId, server);
+      continue;
+    }
+    const existingTime = new Date(existing.lastAt).getTime();
+    const serverTime = new Date(server.lastAt).getTime();
+    let next = server;
+    if (existing.lastMessageId && existing.lastMessageId === server.lastMessageId) {
+      next = { ...server, lastStatus: advanceStatus(existing.lastStatus, server.lastStatus ?? null) };
+    } else if (existingTime > serverTime) {
+      next = {
+        ...server,
+        lastBody: existing.lastBody,
+        lastAt: existing.lastAt,
+        lastMessageId: existing.lastMessageId ?? server.lastMessageId,
+        lastFromMe: existing.lastFromMe ?? server.lastFromMe,
+        lastStatus: existing.lastStatus ?? server.lastStatus,
+      };
+    }
+    if (existing.unread === 0 && next.unread > 0 && existingTime >= serverTime) next = { ...next, unread: 0 };
+    result.set(server.otherId, next);
+  }
+  const oldestReturned = incoming.length >= pageSize ? incoming.reduce((oldest, item) => (item.lastAt < oldest ? item.lastAt : oldest), incoming[0].lastAt) : null;
+  for (const item of current) {
+    if (result.has(item.otherId) || isRemovedConversation(item.otherId, item.lastAt)) continue;
+    const beyondPage = oldestReturned !== null && item.lastAt < oldestReturned;
+    const changedMeanwhile = previous.get(item.otherId)?.lastAt !== item.lastAt;
+    const unsent = item.lastStatus === "sending" || item.lastStatus === "failed";
+    if (beyondPage || changedMeanwhile || unsent) result.set(item.otherId, item);
+  }
+  return [...result.values()].sort((a, b) => new Date(b.lastAt).getTime() - new Date(a.lastAt).getTime());
 }
 
 export function getUnreadConversationsCount() {
@@ -508,6 +580,7 @@ export function clearChatStore() {
   draftsByPeerId.clear();
   hydratedPeers.clear();
   dirtyPeers.clear();
+  removedConversations.clear();
   inboxDirty = false;
   draftsDirty = false;
   activeScope = null;

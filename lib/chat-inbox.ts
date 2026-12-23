@@ -1,3 +1,4 @@
+import { advanceStatus, messageStatus } from "./message-status";
 import { messagePreviewText, type CachedConversation, type InboxLastStatus } from "./chat-store";
 
 export type InboxMessage = {
@@ -19,11 +20,7 @@ export function statusFromMessage(
   fromMe: boolean,
 ): InboxLastStatus | null {
   if (!fromMe) return null;
-  if (message.mutationStatus === "failed") return "failed";
-  if (message.pending) return "sending";
-  if (message.read_at) return "read";
-  if (message.delivered_at) return "delivered";
-  return "sent";
+  return messageStatus(message);
 }
 
 export function upsertInboxConversation(
@@ -35,6 +32,7 @@ export function upsertInboxConversation(
   const otherId = message.sender_id === currentUserId ? message.recipient_id : message.sender_id;
   const existing = conversations.find((item) => item.otherId === otherId);
   const fromMe = message.sender_id === currentUserId;
+  const sameMessage = Boolean(existing?.lastMessageId && existing.lastMessageId === message.id);
   const next: CachedConversation = {
     otherId,
     name: profile.name?.trim() || existing?.name || "Chat",
@@ -43,10 +41,11 @@ export function upsertInboxConversation(
     lastAt: message.created_at,
     lastMessageId: message.id,
     lastFromMe: fromMe,
-    lastStatus: statusFromMessage(message, fromMe),
+    // El aviso INSERT puede llegar después de la lectura del mismo mensaje.
+    lastStatus: sameMessage ? advanceStatus(existing?.lastStatus, statusFromMessage(message, fromMe)) : statusFromMessage(message, fromMe),
     unread:
       (existing?.unread ?? 0) +
-      (message.recipient_id === currentUserId && !message.read_at && !message.deleted_at ? 1 : 0),
+      (!sameMessage && message.recipient_id === currentUserId && !message.read_at && !message.deleted_at ? 1 : 0),
   };
   return [next, ...conversations.filter((item) => item.otherId !== otherId)].sort((a, b) =>
     a.lastAt < b.lastAt ? 1 : -1,
@@ -88,7 +87,7 @@ export function applyInboxMessageStatusUpdate(
       ...item,
       lastMessageId: message.id,
       lastFromMe: fromMe,
-      lastStatus: statusFromMessage(message, fromMe),
+      lastStatus: fromMe ? advanceStatus(item.lastStatus, statusFromMessage(message, fromMe)) : null,
       lastBody: messagePreviewText(message) || item.lastBody,
       unread:
         message.recipient_id === currentUserId && message.read_at

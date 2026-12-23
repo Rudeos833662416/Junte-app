@@ -33,7 +33,7 @@ describe("visor de Estados: gestos, progreso y ciclo de vida", () => {
 
   it("aísla el ciclo de vida del reproductor y espera al primer frame", () => {
     expect(stories).toContain("onFirstFrameRender={onReady}");
-    expect(stories).toContain("key={`story-video-${activeStory.id}-${replayNonce}`}");
+    expect(stories).toContain("key={`story-video-${activeStoryKey}-${replayNonce}`}");
     expect(stories).toContain("player.play()");
     expect(stories).toContain("player.pause()");
     expect(stories).toContain("currentTime >= trimEnd");
@@ -57,7 +57,7 @@ describe("visor de Estados: gestos, progreso y ciclo de vida", () => {
     expect(stories).toContain("optimisticStories");
     expect(stories).toContain("OPTIMISTIC_MAX_AGE_MS");
     expect(stories).toContain("setOptimisticStories((previous) => previous.filter((item) => item.id !== tempStory.id));");
-    expect(stories).toContain("failedStoryIds.has(story.id)");
+    expect(stories).toContain("discarded.has(story.id)");
     expect(stories).toContain('if (showTextCreator) { setShowTextCreator(false); return true; }');
   });
 
@@ -73,8 +73,8 @@ describe("visor de Estados: gestos, progreso y ciclo de vida", () => {
     expect(stories).toContain("const resolvedVideoCache = new Map<string, string>()");
     expect(stories).toContain("resolvedVideoCache.get(uri) ?? uri");
     expect(stories).toContain("resolvedVideoCache.set(uri, resolved)");
-    expect(stories).toContain("resolvedVideoCache.has(activeStory.media_url)");
-    expect(stories).toContain("}, [activeStoryId]);");
+    expect(stories).toContain("resolvedVideoCache.has(activeMediaUri)");
+    expect(stories).toContain("}, [activeStoryKey]);");
   });
 
   it("avatar propio sin salto, tiempo de antigüedad y vistas", () => {

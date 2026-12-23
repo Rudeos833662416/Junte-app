@@ -203,6 +203,7 @@ export type Database = {
           status: string
           created_at: string
           request_message: string | null
+          blocked_by: string | null
         }
         Insert: {
           id?: number
@@ -586,6 +587,12 @@ export type Database = {
       }
     }
     Functions: {
+      hide_conversation: { Args: { p_other: string }; Returns: number }
+      set_user_blocked: { Args: { p_other: string; p_blocked: boolean }; Returns: string }
+      get_story_viewers: {
+        Args: { p_story_id: number }
+        Returns: { viewer_id: string; name: string | null; avatar_url: string | null; viewed_at: string; emoji: string | null }[]
+      }
       hide_direct_messages: {
         Args: { p_message_ids: string[] }
         Returns: number

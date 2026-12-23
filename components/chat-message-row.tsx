@@ -1,6 +1,8 @@
 import { memo } from "react";
 import { Pressable, Text, View } from "react-native";
 import MaterialIcons from "@expo/vector-icons/MaterialIcons";
+import { MessageTicks } from "@/components/message-ticks";
+import { messageStatus } from "@/lib/message-status";
 import { countMessageReactions } from "@/lib/chat-message-model";
 import { formatChatDateLabel, isSameMessageGroup, type CachedChatMessage } from "@/lib/chat-store";
 
@@ -57,16 +59,6 @@ function ChatMessageRowImpl({
   const grouped = isSameMessageGroup(item, previous);
   const showDateSeparator =
     !previous || formatChatDateLabel(item.created_at) !== formatChatDateLabel(previous.created_at);
-  const deliveryStatus =
-    item.mutationStatus === "failed"
-      ? "failed"
-      : item.pending
-        ? "sending"
-        : item.read_at
-          ? "read"
-          : item.delivered_at
-            ? "delivered"
-            : "sent";
 
   const reactions = item.deleted_at ? [] : Object.entries(countMessageReactions(item.reactions));
   const myReaction = myUserId ? item.reactions?.[myUserId] : undefined;
@@ -138,19 +130,7 @@ function ChatMessageRowImpl({
               {item.edited_at && !item.deleted_at ? "Editado · " : ""}
               {new Date(item.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
             </Text>
-            {mine && !item.deleted_at ? (
-              deliveryStatus === "failed" ? null : deliveryStatus === "sending" ? (
-                <MaterialIcons name="schedule" size={14} color={`${colors.background}CC`} />
-              ) : deliveryStatus === "sent" ? (
-                <MaterialIcons name="done" size={14} color={`${colors.background}CC`} />
-              ) : (
-                <MaterialIcons
-                  name="done-all"
-                  size={14}
-                  color={deliveryStatus === "read" ? "#7DD3FC" : `${colors.background}CC`}
-                />
-              )
-            ) : null}
+            {mine && !item.deleted_at ? <MessageTicks status={messageStatus(item)} onBubble /> : null}
           </View>
         </View>
       </Swipeable>

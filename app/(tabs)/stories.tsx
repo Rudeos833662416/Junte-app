@@ -8,6 +8,7 @@ import { ScreenContainer } from "@/components/screen-container";
 import { IconSymbol } from "@/components/ui/icon-symbol";
 import { useColors } from "@/hooks/use-colors";
 import { useAuth } from "@/hooks/use-auth";
+import { useAppRefresh } from "@/lib/app-refresh";
 import { supabase } from "@/lib/supabase";
 import * as ImagePicker from "expo-image-picker";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -29,6 +30,9 @@ import { AVATAR_CACHE_POLICY, avatarSource } from "@/lib/avatar-cache";
 import { StoryPrivacySettingsModal, useStoryPrivacySettings } from "@/components/story-privacy-settings-modal";
 import { storyVisibilityFromPrivacy } from "@/lib/story-privacy-settings";
 import { storyDeleteQueue } from "@/lib/story-delete-queue";
+import { createRealtimeTopic } from "@/lib/realtime-manager";
+import { storyViewQueue } from "@/lib/story-view-queue";
+import { publishingLabel, reconcileOptimisticStories, storyKey, storyMediaUri, type StoryAliases } from "@/lib/story-publishing";
 import * as Haptics from "expo-haptics";
 import Svg, { Circle } from "react-native-svg";
 
@@ -114,7 +118,7 @@ function firstUnseenIndex(stories: StoryItem[], viewed: Set<number>) {
   return index >= 0 ? index : 0;
 }
 
-function StoryVideo({ uri, muted, paused, trimStart = 0, trimEnd, onReady, onTimeUpdate }: { uri: string; muted: boolean; paused: boolean; trimStart?: number; trimEnd?: number | null; onReady: () => void; onTimeUpdate: (currentTime: number, duration: number) => void }) {
+function StoryVideo({ uri, muted, paused, trimStart = 0, trimEnd, onReady, onError, onTimeUpdate }: { uri: string; muted: boolean; paused: boolean; trimStart?: number; trimEnd?: number | null; onReady: () => void; onError?: () => void; onTimeUpdate: (currentTime: number, duration: number) => void }) {
   const [sourceUri, setSourceUri] = useState(() => resolvedVideoCache.get(uri) ?? uri);
   const player = useVideoPlayer(sourceUri, (videoPlayer) => {
     videoPlayer.loop = true;
@@ -153,6 +157,10 @@ function StoryVideo({ uri, muted, paused, trimStart = 0, trimEnd, onReady, onTim
   useEffect(() => {
     player.muted = muted;
   }, [muted, player]);
+  useEffect(() => {
+    const subscription = player.addListener("statusChange", ({ status }) => { if (status === "error") onError?.(); });
+    return () => subscription.remove();
+  }, [onError, player]);
   useEffect(() => {
     const subscription = player.addListener("timeUpdate", ({ currentTime }) => {
       const duration = player.duration;
@@ -225,6 +233,8 @@ function SegmentedStoryRing({ stories, avatarUrl, initial, colors, viewedStoryId
 export default function StoriesScreen({ embedded = false, bar = false, viewerOnly = false, requestedUserId: embeddedUserId, requestedStoryId: embeddedStoryId, onViewerClose, onUnseenCountChange }: { embedded?: boolean; bar?: boolean; viewerOnly?: boolean; requestedUserId?: string | null; requestedStoryId?: string | null; onViewerClose?: () => void; onUnseenCountChange?: (count: number) => void }) {
   const colors = useColors();
   const { user } = useAuth({ autoFetch: true });
+  // Cambia al volver a la app y al recuperar la red: entonces se envían borrados y vistas pendientes.
+  const { revision: refreshRevision } = useAppRefresh();
   const { userId: routeUserId, storyId: routeStoryId, shareText: routeShareText } = useLocalSearchParams<{ userId?: string; storyId?: string; shareText?: string }>();
   const requestedUserId = bar ? undefined : embeddedUserId ?? routeUserId;
   const requestedStoryId = bar ? undefined : embeddedStoryId ?? routeStoryId;
@@ -241,7 +251,7 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
   const hasLoadedStoriesOnce = useRef(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const { jobs, enqueue, retry, remove } = useStoryUploadQueue();
+  const { jobs, enqueue, retry, remove, list: listUploadJobs } = useStoryUploadQueue();
   const jobsRef = useRef(jobs);
   jobsRef.current = jobs;
   const userUploadJobs = useMemo(() => jobs.filter((job) => job.userId === user?.id), [jobs, user?.id]);
@@ -289,6 +299,12 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
   const [isLoadingViewers, setIsLoadingViewers] = useState(false);
   const [pendingDeleteIds, setPendingDeleteIds] = useState<Set<number>>(() => new Set());
   const [deleteFeedback, setDeleteFeedback] = useState<"deleting" | "deleted" | null>(null);
+  /** Sigue en pantalla, en pausa y bajo el aviso, hasta que el servidor confirma el borrado. */
+  const [deletingStoryId, setDeletingStoryId] = useState<number | null>(null);
+  const deleteFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** Filas reales que sustituyeron a una publicación local (ver lib/story-publishing). */
+  const [aliases, setAliases] = useState<StoryAliases>(() => new Map());
+  const discardedJobIdsRef = useRef(new Set<string>());
   const [viewerCountByStory, setViewerCountByStory] = useState<Record<number, number>>({});
   const [showViewers, setShowViewers] = useState(false);
   const [flyingEmojis, setFlyingEmojis] = useState<{ id: number; emoji: string; translateY: Animated.Value; opacity: Animated.Value }[]>([]);
@@ -297,6 +313,8 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
 
   // Visor
   const [viewer, setViewer] = useState<ViewerState | null>(null);
+  const viewerStateRef = useRef(viewer);
+  viewerStateRef.current = viewer;
   const [replayNonce, setReplayNonce] = useState(0);
   const [isHolding, setIsHolding] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
@@ -336,10 +354,12 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
   const displayGroups = useMemo(() => {
     const groups: GroupedStoryUser[] = [];
     const selfReal = groupedStories.find((group) => group.isSelf);
+    // Otra pantalla puede traer la fila real antes de que esta la concilie: no se muestra dos veces.
+    const localJobIds = new Set([...optimisticJobIdsRef.current.values(), ...discardedJobIdsRef.current]);
     const mergedSelf = [
-      ...optimisticStories.filter((optimistic) => !(selfReal?.stories ?? []).some((story) => story.id === optimistic.id)),
-      ...(selfReal?.stories ?? []),
-    ].filter((story) => !pendingDeleteIds.has(story.id) && (story.id < 0 || new Date(story.expires_at).getTime() > nowTick));
+      ...optimisticStories,
+      ...(selfReal?.stories ?? []).filter((story) => story.id > 0 && !(story.client_id && localJobIds.has(story.client_id))),
+    ].filter((story) => (story.id === deletingStoryId || !pendingDeleteIds.has(story.id)) && (story.id < 0 || new Date(story.expires_at).getTime() > nowTick));
     if (user && mergedSelf.length > 0) {
       groups.push({
         userId: user.id,
@@ -357,7 +377,7 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
       groups.push({ ...group, stories });
     }
     return groups;
-  }, [groupedStories, nowTick, optimisticStories, pendingDeleteIds, selfAvatarUrl, user]);
+  }, [deletingStoryId, groupedStories, nowTick, optimisticStories, pendingDeleteIds, selfAvatarUrl, user]);
 
   const selfGroup = useMemo(() => displayGroups.find((group) => group.isSelf) ?? null, [displayGroups]);
   const friendGroups = useMemo(() => displayGroups.filter((group) => !group.isSelf), [displayGroups]);
@@ -371,14 +391,20 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
   );
 
   const activeGroup = viewer ? displayGroups.find((group) => group.userId === viewer.userId) ?? null : null;
-  const rawStoryIndex = viewer && activeGroup ? activeGroup.stories.findIndex((story) => story.id === viewer.storyId) : -1;
+  const rawStoryIndex = viewer && activeGroup ? activeGroup.stories.findIndex((story) => story.id === viewer.storyId || storyKey(story, aliases) === viewer.storyId) : -1;
   const activeStoryIndex = activeGroup ? (rawStoryIndex >= 0 ? rawStoryIndex : Math.max(0, Math.min(lastStoryIndexRef.current, activeGroup.stories.length - 1))) : 0;
   const activeStory = activeGroup ? activeGroup.stories[activeStoryIndex] ?? null : null;
   const activeStoryId = activeStory?.id ?? null;
+  // No cambia cuando la publicación recibe su id definitivo: de ella dependen la barra y la carga.
+  const activeStoryKey = activeStory ? storyKey(activeStory, aliases) : null;
+  const activeMediaUri = activeStory ? storyMediaUri(activeStory, aliases) : null;
+  const activeJobId = activeStory && activeStory.id < 0 ? optimisticJobIdsRef.current.get(activeStory.id) : undefined;
+  const activeJob = activeJobId ? userUploadJobs.find((job) => job.id === activeJobId) : undefined;
+  const activeUploadFailed = activeJob?.status === "failed";
   const isActiveVideo = activeStory?.media_type === "video";
   const activeDurationMs = storyDurationMs(activeStory);
 
-  const playbackPaused = isHolding || isDragging || isReplyFocused || showViewers || !isAppActive || deleteFeedback !== null;
+  const playbackPaused = isHolding || isDragging || isReplyFocused || showViewers || !isAppActive || deleteFeedback !== null || activeUploadFailed;
   const progressPaused = playbackPaused || isStoryMediaLoading;
 
   useEffect(() => {
@@ -392,11 +418,11 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
       closeStoryViewer();
       return;
     }
-    if (activeStory && activeStory.id !== viewer.storyId) {
+    if (activeStory && activeStory.id !== viewer.storyId && storyKey(activeStory, aliases) !== viewer.storyId) {
       setViewer((current) => (current ? { ...current, storyId: activeStory.id } : current));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeGroup, activeStory, viewer]);
+  }, [activeGroup, activeStory, aliases, viewer]);
 
   // ───────────────────────── Cierre / navegación del visor ─────────────────────────
   const closeStoryViewer = useCallback(() => {
@@ -405,6 +431,8 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
     heldRef.current = false;
     gestureModeRef.current = "none";
     setViewer(null);
+    // Con el visor cerrado ya no hace falta la copia local: la próxima apertura usa la remota.
+    setAliases((current) => (current.size ? new Map() : current));
     setIsHolding(false);
     setIsDragging(false);
     setIsReplyFocused(false);
@@ -502,20 +530,19 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
     const syncDeletes = async () => {
       await storyDeleteQueue.load(user.id);
       if (cancelled) return;
-      setPendingDeleteIds(storyDeleteQueue.pending(user.id));
+      setPendingDeleteIds(storyDeleteQueue.hidden(user.id));
       const result = await storyDeleteQueue.flush(user.id);
       if (cancelled) return;
-      setPendingDeleteIds(storyDeleteQueue.pending(user.id));
+      setPendingDeleteIds(storyDeleteQueue.hidden(user.id));
       if (result.rejected.length) {
-        setDeleteFeedback(null);
         Alert.alert("No se pudo eliminar", "El servidor rechazó el borrado. El estado se restauró.");
         void fetchStoriesRef.current();
       }
     };
     void syncDeletes();
-    const unsubscribe = storyDeleteQueue.subscribe(() => setPendingDeleteIds(storyDeleteQueue.pending(user.id)));
+    const unsubscribe = storyDeleteQueue.subscribe(() => setPendingDeleteIds(storyDeleteQueue.hidden(user.id)));
     return () => { cancelled = true; unsubscribe(); };
-  }, [user?.id]);
+  }, [refreshRevision, user?.id]);
 
   useEffect(() => {
     if (user?.id) void hydrateStoryStore(user.id);
@@ -604,20 +631,19 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
     onUnseenCountChange?.(recentFriendGroups.length);
   }, [onUnseenCountChange, recentFriendGroups.length, viewedStoryIds]);
 
+  // Un envío fallido sigue visible (con Reintentar/Eliminar). Solo se quita cuando se descarta de la cola,
+  // aunque el descarte se haya hecho desde otra pantalla.
   useEffect(() => {
-    const failedJobIds = new Set(userUploadJobs.filter((job) => job.status === "failed").map((job) => job.id));
-    if (failedJobIds.size === 0) return;
-    const failedStoryIds = new Set<number>();
+    const queuedIds = new Set(listUploadJobs().map((job) => job.id));
+    const discarded = new Set<number>();
     optimisticJobIdsRef.current.forEach((jobId, storyId) => {
-      if (failedJobIds.has(jobId)) failedStoryIds.add(storyId);
+      if (queuedIds.has(jobId)) return;
+      discarded.add(storyId);
+      discardedJobIdsRef.current.add(jobId);
+      optimisticJobIdsRef.current.delete(storyId);
     });
-    if (failedStoryIds.size === 0) return;
-    // Se suelta el vínculo para que un reintento posterior vuelva a mostrar el estado optimista.
-    failedStoryIds.forEach((storyId) => optimisticJobIdsRef.current.delete(storyId));
-    setOptimisticStories((previous) => previous.filter((story) => !failedStoryIds.has(story.id)));
-    setGroupedStories((previous) => previous
-      .map((group) => group.isSelf ? { ...group, stories: group.stories.filter((story) => !failedStoryIds.has(story.id)) } : group)
-      .filter((group) => !group.isSelf || group.stories.length > 0));
+    if (discarded.size) setOptimisticStories((previous) => previous.filter((story) => !discarded.has(story.id)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [userUploadJobs]);
 
   // ───────────────────────── Carga de datos ─────────────────────────
@@ -641,14 +667,15 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
       if (!hasLoadedStoriesOnce.current) setIsLoading(true);
       const { data, error } = await supabase
         .from("stories")
-        .select("id, user_id, media_url, media_type, audio_url, audio_name, music_title, caption, visibility, privacy, excluded_user_ids, included_user_ids, created_at, expires_at, text_content, text_background_color, text_font_family, trim_start_sec, trim_end_sec, is_muted")
+        .select("id, client_id, user_id, media_url, media_type, audio_url, audio_name, music_title, caption, visibility, privacy, excluded_user_ids, included_user_ids, created_at, expires_at, text_content, text_background_color, text_font_family, trim_start_sec, trim_end_sec, is_muted")
         .gt("expires_at", new Date().toISOString())
         .order("created_at", { ascending: false })
         .limit(300);
 
       if (error) throw error;
       if (requestId !== storiesRequestIdRef.current) return;
-      const rows = ((data ?? []) as StoryItem[]).filter((row) => !pendingDeleteIds.has(row.id));
+      const hiddenIds = storyDeleteQueue.hidden(user.id);
+      const rows = ((data ?? []) as StoryItem[]).filter((row) => !hiddenIds.has(row.id) && !(row.client_id && discardedJobIdsRef.current.has(row.client_id)));
       const userIds = [...new Set(rows.map((r) => r.user_id))];
 
       const { data: profiles } = userIds.length
@@ -702,31 +729,20 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
         });
       }
 
-      const unmatchedRealIds = new Set((selfList ?? []).map((story) => story.id));
-      const activeJobIds = new Set(jobsRef.current.filter((job) => job.status === "queued" || job.status === "uploading").map((job) => job.id));
-      const pendingOptimistic = optimisticStoriesRef.current.filter((optimistic) => {
-        // Un optimista sin envío vivo y más viejo que la ventana de conciliación ya no representa nada real.
-        const tiedJobId = optimisticJobIdsRef.current.get(optimistic.id);
-        const hasLiveSend = tiedJobId !== undefined && activeJobIds.has(tiedJobId);
-        if (!hasLiveSend && Date.now() - new Date(optimistic.created_at).getTime() > OPTIMISTIC_MAX_AGE_MS) return false;
-        const match = (selfList ?? []).find((real) => {
-          if (!unmatchedRealIds.has(real.id) || real.media_type !== optimistic.media_type) return false;
-          const sameText = real.media_type !== "text" || (
-            real.text_content === optimistic.text_content &&
-            real.text_background_color === optimistic.text_background_color
-          );
-          const sameCaption = real.caption === optimistic.caption;
-          const closeInTime = Math.abs(new Date(real.created_at).getTime() - new Date(optimistic.created_at).getTime()) < 10 * 60 * 1000;
-          return sameText && sameCaption && closeInTime;
-        });
-        if (!match) return true;
-        unmatchedRealIds.delete(match.id);
-        return false;
-      });
-      if (pendingOptimistic.length) {
-        const optimisticSelf = groups.find((group) => group.isSelf);
-        if (optimisticSelf) optimisticSelf.stories = [...pendingOptimistic.filter((item) => !optimisticSelf.stories.some((story) => story.id === item.id)), ...optimisticSelf.stories];
-        else groups.unshift({ userId: user.id, userName: "Mi estado", avatarUrl: resolvedSelfAvatar, isSelf: true, stories: pendingOptimistic, latestCreatedAt: pendingOptimistic[0].created_at });
+      // Los optimistas viven solo en esta pantalla (displayGroups los une): guardarlos en la caché
+      // compartida los duplicaba en las demás.
+      const liveJobIds = new Set(jobsRef.current.filter((job) => job.status !== "completed").map((job) => job.id));
+      const { remaining: pendingOptimistic, matched } = reconcileOptimisticStories(
+        optimisticStoriesRef.current,
+        selfList ?? [],
+        (storyId) => optimisticJobIdsRef.current.get(storyId),
+        (jobId) => liveJobIds.has(jobId),
+        Date.now(),
+        OPTIMISTIC_MAX_AGE_MS,
+      );
+      if (matched.size) {
+        for (const { key } of matched.values()) optimisticJobIdsRef.current.delete(key);
+        if (viewerStateRef.current) setAliases((current) => new Map([...current, ...matched]));
       }
       setOptimisticStories((previous) => previous.length === pendingOptimistic.length && previous.every((item, index) => item.id === pendingOptimistic[index]?.id) ? previous : pendingOptimistic);
       setCachedStoryGroups(groups);
@@ -755,7 +771,7 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
         scheduleStoriesRefreshRef.current();
       }
     }
-  }, [pendingDeleteIds, selfAvatarUrl, user]);
+  }, [selfAvatarUrl, user]);
 
   const handleRefresh = useCallback(async () => { setIsRefreshing(true); try { await fetchStories(); } finally { setIsRefreshing(false); } }, [fetchStories]);
 
@@ -803,6 +819,7 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
     holdTimerRef.current = null;
     if (replyToastTimerRef.current) clearTimeout(replyToastTimerRef.current);
     replyToastTimerRef.current = null;
+    if (deleteFeedbackTimerRef.current) clearTimeout(deleteFeedbackTimerRef.current);
   }, []);
 
   useEffect(() => {
@@ -1119,13 +1136,13 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
     }
   };
 
-  // Tras reiniciar la app, los envíos que siguen en la cola vuelven a mostrarse como optimistas.
+  // Tras reiniciar la app, los envíos que siguen en la cola vuelven a mostrarse como optimistas (también los fallidos).
   useEffect(() => {
     if (!user) return;
-    const mappedJobIds = new Set(optimisticJobIdsRef.current.values());
+    const mappedJobIds = new Set([...optimisticJobIdsRef.current.values(), ...discardedJobIdsRef.current]);
     const restored: StoryItem[] = [];
     for (const job of userUploadJobs) {
-      if ((job.status !== "queued" && job.status !== "uploading") || mappedJobIds.has(job.id)) continue;
+      if (job.status === "completed" || mappedJobIds.has(job.id)) continue;
       const story: StoryItem = {
         id: -job.createdAt,
         user_id: user.id,
@@ -1172,9 +1189,14 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
   const recordStoryView = useCallback(async (storyId: number) => {
     if (!user || storyId <= 0) return;
     markStoryViewed(storyId);
-    const { error } = await supabase.from("story_views").insert({ story_id: storyId, viewer_id: user.id });
-    if (error && error.code !== "23505") console.warn("Story view unavailable:", error.message);
+    // La cola guarda la vista y la reintenta: antes un fallo se perdía sin que nadie lo notara.
+    await storyViewQueue.record(user.id, storyId);
   }, [user]);
+
+  const viewerUserId = user?.id;
+  useEffect(() => {
+    if (viewerUserId) void storyViewQueue.flush(viewerUserId);
+  }, [refreshRevision, viewerUserId]);
 
   const loadReaction = useCallback(async (storyId: number) => {
     if (!user || storyId <= 0) return;
@@ -1264,6 +1286,7 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
     if (!error) setViewerCountByStory((current) => ({ ...current, [storyId]: count ?? 0 }));
   }, []);
 
+  const viewersRequestRef = useRef(0);
   const closeViewers = () => {
     setShowViewers(false);
   };
@@ -1284,33 +1307,48 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
     event.stopPropagation?.();
   };
 
-  const loadViewers = async (storyId: number) => {
+  const loadViewers = async (storyId: number, options?: { silent?: boolean }) => {
     if (storyId <= 0) return;
-    setIsLoadingViewers(true);
-    setViewers([]);
-    setShowViewers(true);
-    try {
-      const { data, error } = await supabase
-        .from("story_views")
-        .select("viewer_id, viewed_at")
-        .eq("story_id", storyId)
-        .order("viewed_at", { ascending: false });
-      if (error) throw error;
-      const uniqueRows = [...new Map(((data ?? []) as { viewer_id: string; viewed_at: string }[]).map((row) => [row.viewer_id, row])).values()];
-      const ids = uniqueRows.map((row) => row.viewer_id);
-      const [{ data: profiles }, { data: reactions }] = await Promise.all([
-        ids.length ? supabase.rpc("get_visible_profiles", { p_ids: ids }) : Promise.resolve({ data: [] as { id: string; name: string | null; avatar_url: string | null }[] }),
-        ids.length ? supabase.from("story_reactions").select("user_id, emoji").eq("story_id", storyId).in("user_id", ids) : Promise.resolve({ data: [] as { user_id: string; emoji: string }[] }),
-      ]);
-      const profileMap = new Map(((profiles ?? []) as { id: string; name: string | null; avatar_url: string | null }[]).map((profile) => [profile.id, profile]));
-      const reactionMap = new Map(((reactions ?? []) as { user_id: string; emoji: string }[]).map((row) => [row.user_id, row.emoji]));
-      setViewerCountByStory((current) => ({ ...current, [storyId]: uniqueRows.length }));
-      setViewers(uniqueRows.map((row) => ({ viewer_id: row.viewer_id, viewed_at: row.viewed_at, name: profileMap.get(row.viewer_id)?.name?.trim() || "Usuario", avatar_url: profileMap.get(row.viewer_id)?.avatar_url ?? null, emoji: reactionMap.get(row.viewer_id) ?? null })));
-    } catch (error) {
-      Alert.alert("Vistas no disponibles", friendlyChatError(error as { code?: string | null; message?: string | null }));
-    } finally {
-      setIsLoadingViewers(false);
+    const request = ++viewersRequestRef.current;
+    if (!options?.silent) {
+      setIsLoadingViewers(true);
+      setViewers([]);
+      setShowViewers(true);
     }
+    try {
+      const { data, error } = await supabase.rpc("get_story_viewers", { p_story_id: storyId });
+      if (error) throw error;
+      if (request !== viewersRequestRef.current) return;
+      const unique = [...new Map((data ?? []).map((row) => [row.viewer_id, row])).values()];
+      setViewerCountByStory((current) => ({ ...current, [storyId]: unique.length }));
+      setViewers(unique.map((row) => ({ ...row, name: row.name?.trim() || "Usuario" })));
+    } catch (error) {
+      if (options?.silent) return;
+      const failure = error as { code?: string | null; message?: string | null };
+      Alert.alert("Vistas no disponibles", failure.code === "PGRST202" ? "Falta actualizar la base de datos (migración 0079)." : friendlyChatError(failure));
+    } finally {
+      if (request === viewersRequestRef.current) setIsLoadingViewers(false);
+    }
+  };
+  const refreshViewersRef = useRef<(storyId: number) => void>(() => undefined);
+  refreshViewersRef.current = (storyId) => {
+    if (showViewers) void loadViewers(storyId, { silent: true });
+    else void loadViewerCount(storyId);
+  };
+
+  /** Descarta una publicación que aún no tiene id: si llegó a subirse, la cola la retira del servidor. */
+  const cancelPublishing = (jobId: string) => {
+    Alert.alert("Eliminar estado", "Se cancelará esta publicación.", [
+      { text: "Volver", style: "cancel" },
+      {
+        text: "Eliminar",
+        style: "destructive",
+        onPress: () => {
+          discardedJobIdsRef.current.add(jobId);
+          void remove(jobId);
+        },
+      },
+    ]);
   };
 
   const deleteStory = async (storyId: number) => {
@@ -1322,28 +1360,35 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
         style: "destructive",
         onPress: () => {
           void (async () => {
+            setDeletingStoryId(storyId);
             setDeleteFeedback("deleting");
             await storyDeleteQueue.add(user.id, storyId);
-            setPendingDeleteIds(storyDeleteQueue.pending(user.id));
-            setGroupedStories((previous) => {
-              const next = previous.map((group) => group.isSelf ? { ...group, stories: group.stories.filter((story) => story.id !== storyId) } : group).filter((group) => !group.isSelf || group.stories.length > 0);
-              setCachedStoryGroups(next);
-              return next;
-            });
             const result = await storyDeleteQueue.flush(user.id);
-            setPendingDeleteIds(storyDeleteQueue.pending(user.id));
+            setPendingDeleteIds(storyDeleteQueue.hidden(user.id));
             if (result.rejected.includes(storyId)) {
+              setDeletingStoryId(null);
               setDeleteFeedback(null);
               Alert.alert("No se pudo eliminar", "El servidor rechazó el borrado. El estado se restauró.");
-              await fetchStories();
+              void fetchStoriesRef.current();
+              return;
+            }
+            setCachedStoryGroups(getCachedStoryGroups()
+              .map((group) => group.isSelf ? { ...group, stories: group.stories.filter((story) => story.id !== storyId) } : group)
+              .filter((group) => !group.isSelf || group.stories.length > 0));
+            if (storyDeleteQueue.pending(user.id).has(storyId)) {
+              // Sin conexión: queda oculto y se borra solo al volver la red.
+              setDeletingStoryId(null);
+              setDeleteFeedback(null);
+              Alert.alert("Sin conexión", "El estado se eliminará en cuanto vuelva la conexión.");
               return;
             }
             setDeleteFeedback("deleted");
-            const remaining = activeGroup?.stories.filter((story) => story.id !== storyId) ?? [];
-            if (!viewer || remaining.length === 0) closeStoryViewer();
-            else setViewer({ ...viewer, storyId: remaining[Math.min(activeStoryIndex, remaining.length - 1)].id });
-            setTimeout(() => { setDeleteFeedback(null); }, 700);
-            void fetchStories();
+            // Al soltarlo, el visor pasa al Estado más cercano o se cierra si no quedan más.
+            deleteFeedbackTimerRef.current = setTimeout(() => {
+              setDeletingStoryId(null);
+              setDeleteFeedback(null);
+              void fetchStoriesRef.current();
+            }, 700);
           })();
         },
       },
@@ -1362,12 +1407,12 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
     progress.setValue(0);
     progressRef.current = 0;
     videoAdvancedStoryRef.current = null;
-  }, [activeStoryId, progress, replayNonce]);
+  }, [activeStoryKey, progress, replayNonce]);
 
   // Imágenes y texto: la barra avanza por tiempo y, al pausar (mantener pulsado, teclado, hoja de vistas,
   // app en segundo plano, carga), CONSERVA el progreso y continúa desde ahí. Los vídeos la mueven por su reloj.
   useEffect(() => {
-    if (activeStoryId === null || isActiveVideo || progressPaused) {
+    if (activeStoryKey === null || isActiveVideo || progressPaused) {
       progress.stopAnimation();
       return;
     }
@@ -1377,12 +1422,12 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
       if (finished) advanceRef.current();
     });
     return () => animation.stop();
-  }, [activeDurationMs, activeStoryId, isActiveVideo, progress, progressPaused, replayNonce]);
+  }, [activeDurationMs, activeStoryKey, isActiveVideo, progress, progressPaused, replayNonce]);
 
   // Carga del contenido del estado visible, vista, reacción y contador.
   useEffect(() => {
     if (activeStoryId === null || !activeStory) return;
-    const isCachedVideo = activeStory.media_type === "video" && Boolean(activeStory.media_url && resolvedVideoCache.has(activeStory.media_url));
+    const isCachedVideo = activeStory.media_type === "video" && Boolean(activeMediaUri && resolvedVideoCache.has(activeMediaUri));
     setIsStoryMediaLoading(
       (activeStory.media_type === "video" && !isCachedVideo)
       || (activeStory.media_type === "image" && Boolean(activeStory.media_url)),
@@ -1397,14 +1442,13 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
       void loadReaction(activeStoryId);
       void recordStoryView(activeStoryId);
     }
-    if (activeGroup?.isSelf) void loadViewerCount(activeStoryId);
     return () => {
       if (loadingFallback) clearTimeout(loadingFallback);
     };
     // El ciclo de carga pertenece a una historia concreta; Realtime puede reemplazar
     // activeStory por otro objeto con el mismo id sin cambiar el contenido visible.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeStoryId]);
+  }, [activeStoryKey]);
 
   // Precarga del siguiente estado para que el avance sea instantáneo.
   useEffect(() => {
@@ -1421,17 +1465,27 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeStoryId]);
 
+  /** La copia local puede haberse limpiado al terminar la subida: se pasa a la remota. */
+  const dropLocalCopy = useCallback(() => {
+    if (activeStoryId === null || !aliases.get(activeStoryId)?.localUri) return false;
+    setAliases((current) => {
+      const alias = current.get(activeStoryId);
+      return alias ? new Map(current).set(activeStoryId, { ...alias, localUri: null }) : current;
+    });
+    return true;
+  }, [activeStoryId, aliases]);
+
   const handleVideoTimeUpdate = useCallback((currentTime: number, duration: number) => {
     if (!activeStory || activeStory.media_type !== "video" || !duration || !Number.isFinite(duration) || isStoryMediaLoading) return;
     const trimStart = Math.max(0, activeStory.trim_start_sec ?? 0);
     const trimEnd = Math.min(duration, activeStory.trim_end_sec ?? duration);
     const visibleDuration = Math.max(trimEnd - trimStart, 0.1);
     progress.setValue(Math.min(1, Math.max(0, (currentTime - trimStart) / visibleDuration)));
-    if (currentTime >= trimEnd - 0.15 && videoAdvancedStoryRef.current !== activeStory.id) {
-      videoAdvancedStoryRef.current = activeStory.id;
+    if (currentTime >= trimEnd - 0.15 && videoAdvancedStoryRef.current !== activeStoryKey) {
+      videoAdvancedStoryRef.current = activeStoryKey;
       advanceRef.current();
     }
-  }, [activeStory, isStoryMediaLoading, progress]);
+  }, [activeStory, activeStoryKey, isStoryMediaLoading, progress]);
 
   // Si el teclado se cierra por el sistema (atrás/gesto), el input no debe quedarse "enfocado" pausando el visor.
   useEffect(() => {
@@ -1449,11 +1503,14 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
   useEffect(() => {
     const storyId = activeStoryId;
     if (!storyId || storyId <= 0 || !user || !activeGroup?.isSelf) return;
-    const channel = supabase.channel(`story-view-count-${user.id}-${storyId}`)
-      .on("postgres_changes", { event: "INSERT", schema: "public", table: "story_views", filter: `story_id=eq.${storyId}` }, () => void loadViewerCount(storyId))
-      .subscribe();
+    if (!isAppActive) return;
+    refreshViewersRef.current(storyId);
+    const channel = supabase.channel(createRealtimeTopic(`story-view-count-${user.id}-${storyId}`))
+      .on("postgres_changes", { event: "INSERT", schema: "public", table: "story_views", filter: `story_id=eq.${storyId}` }, () => refreshViewersRef.current(storyId))
+      // Lo que ocurrió antes de quedar suscrito (o durante un corte) se recupera al conectar.
+      .subscribe((status) => { if (status === "SUBSCRIBED") refreshViewersRef.current(storyId); });
     return () => { void supabase.removeChannel(channel); };
-  }, [activeGroup?.isSelf, activeStoryId, loadViewerCount, user]);
+  }, [activeGroup?.isSelf, activeStoryId, isAppActive, user]);
 
   // ───────────────────────── Gestos del visor (estilo WhatsApp) ─────────────────────────
   // Toque izquierdo/derecho = anterior/siguiente · mantener = pausa y oculta la interfaz ·
@@ -1541,23 +1598,27 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
   })).current;
 
   // ───────────────────────── Lista (estilo pestaña Estados de WhatsApp) ─────────────────────────
+  const showFailedUploadOptions = () => {
+    if (!failedUpload) return;
+    const buttons: { text: string; style?: "cancel" | "destructive"; onPress?: () => void }[] = [
+      { text: "Descartar", style: "destructive", onPress: () => void remove(failedUpload.id) },
+      { text: "Cancelar", style: "cancel" },
+    ];
+    if (failedUpload.retryable !== false) {
+      buttons.unshift({ text: "Reintentar", onPress: () => void retry(failedUpload.id) });
+    }
+    Alert.alert("No se pudo publicar", failedUpload.error || "Inténtalo de nuevo.", buttons);
+  };
+
   const handleSelfRowPress = () => {
-    if (failedUpload) {
-      const buttons: { text: string; style?: "cancel" | "destructive"; onPress?: () => void }[] = [
-        { text: "Descartar", style: "destructive", onPress: () => void remove(failedUpload.id) },
-        { text: "Cancelar", style: "cancel" },
-      ];
-      if (failedUpload.retryable !== false) {
-        buttons.unshift({ text: "Reintentar", onPress: () => void retry(failedUpload.id) });
-      }
-      Alert.alert("No se pudo publicar", failedUpload.error || "Inténtalo de nuevo.", buttons);
+    if (selfGroup) {
+      // Mientras se publica se abre directamente la copia local, sin esperar al servidor.
+      const publishing = [...selfGroup.stories].reverse().find((story) => story.id < 0);
+      openViewer(selfGroup, { storyId: publishing?.id, preferUnseen: false });
       return;
     }
-    if (selfGroup && selfGroup.stories.some((story) => story.id > 0)) {
-      openViewer(selfGroup, { preferUnseen: false });
-      return;
-    }
-    openComposeSheet();
+    if (failedUpload) showFailedUploadOptions();
+    else openComposeSheet();
   };
 
   const renderSelfRow = () => {
@@ -1566,7 +1627,7 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
     const ringGroup: GroupedStoryUser = selfGroup ?? { userId: user?.id ?? "self", userName: "Mi estado", avatarUrl: selfAvatarUrl, isSelf: true, stories: [], latestCreatedAt: new Date().toISOString() };
     const hasFailure = Boolean(failedUpload);
     const subtitle = hasFailure
-      ? "No se pudo publicar · Toca para reintentar"
+      ? "No se pudo publicar · Toca para verlo"
       : activeUpload
         ? `${activeUpload.status === "queued" ? "En cola" : "Subiendo"}… ${Math.round(activeUpload.progress * 100)}%`
         : hasRealStories && latest
@@ -1595,7 +1656,7 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
           <Pressable
             onPress={(event) => {
               stopEventPropagation(event);
-              if (hasFailure) { handleSelfRowPress(); return; }
+              if (hasFailure) { showFailedUploadOptions(); return; }
               openComposeSheet();
             }}
             accessibilityRole="button"
@@ -1658,8 +1719,8 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 10, paddingHorizontal: 12, paddingVertical: 8 }}>
         {renderBarItem("self", "Tu historia", (
           <View>
-            <SegmentedStoryRing stories={selfGroup?.stories ?? []} preview={selfGroup?.stories[selfGroup.stories.length - 1]} avatarUrl={selfGroup?.avatarUrl ?? selfAvatarUrl} initial={(user?.name?.[0] ?? "Y").toUpperCase()} colors={colors} viewedStoryIds={viewedStoryIds} empty={!hasRealStories} failed={Boolean(failedUpload)} uploading={!hasRealStories} size={64} />
-            <Pressable onPress={failedUpload ? handleSelfRowPress : openComposeSheet} accessibilityRole="button" accessibilityLabel="Añadir estado" hitSlop={10} style={{ position: "absolute", right: -2, bottom: -2, width: 24, height: 24, borderRadius: 12, alignItems: "center", justifyContent: "center", backgroundColor: colors.primary, borderWidth: 2, borderColor: colors.background }}>
+            <SegmentedStoryRing stories={selfGroup?.stories ?? []} preview={selfGroup?.stories[selfGroup.stories.length - 1]} avatarUrl={selfGroup?.avatarUrl ?? selfAvatarUrl} initial={(user?.name?.[0] ?? "Y").toUpperCase()} colors={colors} viewedStoryIds={viewedStoryIds} empty={!hasRealStories} failed={Boolean(failedUpload)} uploading={Boolean(activeUpload)} size={64} />
+            <Pressable onPress={failedUpload ? showFailedUploadOptions : openComposeSheet} accessibilityRole="button" accessibilityLabel="Añadir estado" hitSlop={10} style={{ position: "absolute", right: -2, bottom: -2, width: 24, height: 24, borderRadius: 12, alignItems: "center", justifyContent: "center", backgroundColor: colors.primary, borderWidth: 2, borderColor: colors.background }}>
               <IconSymbol name={failedUpload ? "xmark" : "plus"} size={12} color="#FFFFFF" />
             </Pressable>
           </View>
@@ -1688,6 +1749,16 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
     <StoryPrivacySettingsModal userId={user?.id} visible={storyPrivacy.visible} settings={privacySettings} onClose={storyPrivacy.close} onSaved={storyPrivacy.setSettings} />
   );
   const privacyRestricted = privacySettings.mode === "friends_except" || privacySettings.mode === "only_share_with";
+
+  // Va dentro del Modal del visor: fuera quedaba tapado por él y no se veía.
+  const deleteOverlay = deleteFeedback ? (
+    <View accessibilityLiveRegion="assertive" style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0, alignItems: "center", justifyContent: "center", zIndex: 100, elevation: 100 }}>
+      <View style={{ minWidth: 170, alignItems: "center", gap: 10, borderRadius: 20, paddingHorizontal: 24, paddingVertical: 20, backgroundColor: "rgba(20,20,20,0.92)" }}>
+        {deleteFeedback === "deleting" ? <ActivityIndicator color="#FFFFFF" /> : <IconSymbol name="checkmark.circle.fill" size={26} color="#FFFFFF" />}
+        <Text style={{ color: "#FFFFFF", fontSize: 15, fontWeight: "800" }}>{deleteFeedback === "deleting" ? "Eliminando" : "Eliminado"}</Text>
+      </View>
+    </View>
+  ) : null;
 
   const Container = bar || viewerOnly ? View : ScreenContainer;
 
@@ -1847,17 +1918,17 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
             <Animated.View style={{ flex: 1, backgroundColor: "#000000", opacity: enterOpacity, transform: [{ translateY: dragY }, { translateX: enterTranslateX }, { scale: dragScale }] }}>
               {/* Contenido */}
               <View pointerEvents="none" style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 1, alignItems: "center", justifyContent: "center" }}>
-                {activeStory.media_type === "video" && activeStory.media_url ? (
+                {activeStory.media_type === "video" && activeMediaUri ? (
                   <>
-                    <StoryVideo key={`story-video-${activeStory.id}-${replayNonce}`} uri={activeStory.media_url} muted={videoMuted || Boolean(activeStory.is_muted)} paused={playbackPaused} trimStart={activeStory.trim_start_sec ?? 0} trimEnd={activeStory.trim_end_sec} onReady={() => setIsStoryMediaLoading(false)} onTimeUpdate={handleVideoTimeUpdate} />
+                    <StoryVideo key={`story-video-${activeStoryKey}-${replayNonce}`} uri={activeMediaUri} muted={videoMuted || Boolean(activeStory.is_muted)} paused={playbackPaused} trimStart={activeStory.trim_start_sec ?? 0} trimEnd={activeStory.trim_end_sec} onReady={() => setIsStoryMediaLoading(false)} onError={dropLocalCopy} onTimeUpdate={handleVideoTimeUpdate} />
                     {activeStory.text_content ? <View style={{ position: "absolute", left: 24, right: 24, top: "42%", alignItems: "center" }}><Text style={{ color: "#FFFFFF", fontSize: 26, fontWeight: "800", textAlign: "center", textShadowColor: "rgba(0,0,0,0.7)", textShadowOffset: { width: 0, height: 2 }, textShadowRadius: 6 }}>{activeStory.text_content}</Text></View> : null}
                   </>
                 ) : activeStory.media_type === "text" ? (
                   <View style={{ width: "100%", height: "100%", alignItems: "center", justifyContent: "center", paddingHorizontal: 32, backgroundColor: activeStory.text_background_color || colors.primary }}>
                     <Text style={{ color: "#FFFFFF", fontFamily: activeFont, fontSize: storyTextFontSize(activeStory.text_content?.length ?? 0), fontWeight: "800", textAlign: "center" }}>{activeStory.text_content}</Text>
                   </View>
-                ) : activeStory.media_url ? (
-                  <ExpoImage key={`story-image-${activeStory.id}`} source={{ uri: activeStory.media_url }} style={{ width: "100%", height: "100%" }} contentFit="contain" cachePolicy="disk" transition={0} onLoad={() => { setIsStoryMediaLoading(false); setFailedMediaStoryId(null); }} onError={() => { setIsStoryMediaLoading(false); setFailedMediaStoryId(activeStory.id); }} />
+                ) : activeMediaUri ? (
+                  <ExpoImage key={`story-image-${activeStoryKey}`} source={{ uri: activeMediaUri }} style={{ width: "100%", height: "100%" }} contentFit="contain" cachePolicy="disk" transition={0} onLoad={() => { setIsStoryMediaLoading(false); setFailedMediaStoryId(null); }} onError={() => { setIsStoryMediaLoading(false); if (!dropLocalCopy()) setFailedMediaStoryId(activeStory.id); }} />
                 ) : null}
                 {failedMediaStoryId === activeStory.id && activeStory.media_type === "image" ? <Text style={{ position: "absolute", color: "rgba(255,255,255,0.8)", fontSize: 14, fontWeight: "600" }}>No se pudo cargar el estado</Text> : null}
                 {isStoryMediaLoading ? <View style={{ position: "absolute", alignItems: "center", justifyContent: "center" }}><ActivityIndicator color="#FFFFFF" size="large" /></View> : null}
@@ -1875,7 +1946,7 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
                   const isPassed = index < activeStoryIndex;
                   const isCurrent = index === activeStoryIndex;
                   return (
-                    <View key={story.id} style={{ flex: 1, height: 3, overflow: "hidden", borderRadius: 2, backgroundColor: "rgba(255,255,255,0.32)" }}>
+                    <View key={storyKey(story, aliases)} style={{ flex: 1, height: 3, overflow: "hidden", borderRadius: 2, backgroundColor: "rgba(255,255,255,0.32)" }}>
                       {isCurrent
                         ? <Animated.View style={{ height: "100%", width: barProgressWidth, backgroundColor: "#FFFFFF" }} />
                         : <View style={{ height: "100%", width: isPassed ? "100%" : "0%", backgroundColor: "#FFFFFF" }} />}
@@ -1908,6 +1979,10 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
                     <Pressable onPress={() => void deleteStory(activeStory.id)} hitSlop={8} accessibilityRole="button" accessibilityLabel="Eliminar estado" style={{ minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" }}>
                       <IconSymbol name="trash.fill" size={20} color="#FF6B6B" />
                     </Pressable>
+                  ) : activeGroup.isSelf && activeJob && activeJob.status !== "completed" ? (
+                    <Pressable onPress={() => cancelPublishing(activeJob.id)} hitSlop={8} accessibilityRole="button" accessibilityLabel="Cancelar publicación" style={{ minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" }}>
+                      <IconSymbol name="trash.fill" size={20} color="#FF6B6B" />
+                    </Pressable>
                   ) : null}
                 </View>
               </Animated.View>
@@ -1930,10 +2005,23 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
                 {activeStory.caption ? <Text pointerEvents="none" style={{ marginBottom: 12, paddingHorizontal: 10, color: "#FFFFFF", textAlign: "center", fontSize: 15, fontWeight: "600", textShadowColor: "rgba(0,0,0,0.6)", textShadowOffset: { width: 0, height: 1 }, textShadowRadius: 4 }}>{activeStory.caption}</Text> : null}
                 {activeGroup.isSelf ? (
                   <View style={{ alignItems: "center" }}>
-                    <Pressable onPress={(event) => { stopEventPropagation(event); void loadViewers(activeStory.id); }} disabled={activeStory.id <= 0} accessibilityRole="button" accessibilityLabel="Ver quién vio este estado" style={{ minWidth: 180, minHeight: 44, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, borderRadius: 24, paddingHorizontal: 18, backgroundColor: "rgba(0,0,0,0.6)", opacity: activeStory.id <= 0 ? 0.5 : 1 }}>
-                      <IconSymbol name="eye" size={17} color="#FFFFFF" />
-                      <Text style={{ color: "#FFFFFF", fontSize: 13, fontWeight: "800" }}>{activeStory.id <= 0 ? "Publicando…" : `Visto por ${viewerCountByStory[activeStory.id] ?? 0}`}</Text>
-                    </Pressable>
+                    {activeStory.id > 0 ? (
+                      <Pressable onPress={(event) => { stopEventPropagation(event); void loadViewers(activeStory.id); }} accessibilityRole="button" accessibilityLabel="Ver quién vio este estado" style={{ minWidth: 180, minHeight: 44, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, borderRadius: 24, paddingHorizontal: 18, backgroundColor: "rgba(0,0,0,0.6)" }}>
+                        <IconSymbol name="eye" size={17} color="#FFFFFF" />
+                        <Text style={{ color: "#FFFFFF", fontSize: 13, fontWeight: "800" }}>{`Visto por ${viewerCountByStory[activeStory.id] ?? 0}`}</Text>
+                      </Pressable>
+                    ) : (
+                      // Sin id definitivo no hay vistas que consultar: aquí solo se informa del envío.
+                      <View accessibilityLiveRegion="polite" style={{ minHeight: 44, flexDirection: "row", alignItems: "center", gap: 10, borderRadius: 24, paddingHorizontal: 18, backgroundColor: activeUploadFailed ? "rgba(150,20,20,0.92)" : "rgba(0,0,0,0.72)" }}>
+                        {activeUploadFailed ? null : <ActivityIndicator size="small" color="#FFFFFF" />}
+                        <Text style={{ color: "#FFFFFF", fontSize: 13, fontWeight: "800" }}>{publishingLabel(activeJob)}</Text>
+                        {activeUploadFailed && activeJob && activeJob.retryable !== false ? (
+                          <Pressable onPress={() => void retry(activeJob.id)} hitSlop={8} accessibilityRole="button" accessibilityLabel="Reintentar publicación" style={{ minHeight: 44, justifyContent: "center" }}>
+                            <Text style={{ color: "#FFFFFF", fontSize: 13, fontWeight: "900", textDecorationLine: "underline" }}>Reintentar</Text>
+                          </Pressable>
+                        ) : null}
+                      </View>
+                    )}
                   </View>
                 ) : (
                   <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
@@ -1956,18 +2044,12 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
                 )}
               </Animated.View>
             </Animated.View>
+            {deleteOverlay}
           </View>
         ) : null}
       </Modal>
 
-      {deleteFeedback ? (
-        <View pointerEvents="none" style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0, alignItems: "center", justifyContent: "center", zIndex: 100 }}>
-          <View style={{ minWidth: 170, alignItems: "center", borderRadius: 20, paddingHorizontal: 24, paddingVertical: 20, backgroundColor: "rgba(20,20,20,0.92)" }}>
-            {deleteFeedback === "deleting" ? <ActivityIndicator color="#FFFFFF" style={{ marginBottom: 10 }} /> : <IconSymbol name="checkmark.circle.fill" size={26} color="#FFFFFF" />}
-            <Text style={{ color: "#FFFFFF", fontSize: 15, fontWeight: "800" }}>{deleteFeedback === "deleting" ? "Eliminando" : "Eliminado"}</Text>
-          </View>
-        </View>
-      ) : null}
+      {!bar && (activeGroup === null || activeStory === null) ? deleteOverlay : null}
 
       {/* Quién vio el estado */}
       <Modal visible={showViewers} transparent animationType="slide" onRequestClose={closeViewers}>

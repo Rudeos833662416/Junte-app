@@ -2,6 +2,8 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 
 export type StoryItem = {
   id: number;
+  /** Id de la publicación en la cola: enlaza la fila real con la copia local. */
+  client_id?: string | null;
   user_id: string;
   media_url: string | null;
   media_type: "image" | "video" | "text";

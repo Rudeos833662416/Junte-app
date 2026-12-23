@@ -21,6 +21,7 @@ import {
   getDraft,
   hydrateChatStore,
   hydrateConversation,
+  mergeInboxFromServer,
   messagePreviewText,
   setCachedInbox,
   subscribeInbox,
@@ -34,8 +35,14 @@ import {
   type InboxMessage,
 } from "@/lib/chat-inbox";
 import { AVATAR_CACHE_POLICY, avatarSource } from "@/lib/avatar-cache";
+import { useBlockStates } from "@/lib/blocking";
+import { ConversationActions } from "@/components/conversation-actions";
+import { MessageTicks } from "@/components/message-ticks";
+import * as Haptics from "expo-haptics";
 
 type Conversation = CachedConversation;
+
+const INBOX_PAGE = 20;
 
 type InboxRpcRow = {
   other_id: string;
@@ -75,6 +82,8 @@ export default function MessagesInboxScreen({ embedded = false, asTab = false }:
   const [items, setItems] = useState<Conversation[]>(() => sortByLastAtDesc(getCachedInbox()));
   const [loading, setLoading] = useState(() => getCachedInbox().length === 0);
   const [refreshing, setRefreshing] = useState(false);
+  const [selected, setSelected] = useState<Conversation | null>(null);
+  const blockStates = useBlockStates(userId);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const load = useCallback(
@@ -88,8 +97,9 @@ export default function MessagesInboxScreen({ embedded = false, asTab = false }:
       }
       setLoadError(null);
 
+      const before = getCachedInbox();
       try {
-        const { data, error } = await supabase.rpc("get_inbox", { p_limit: 20 });
+        const { data, error } = await supabase.rpc("get_inbox", { p_limit: INBOX_PAGE });
         if (error) throw error;
 
         const incoming = ((data ?? []) as InboxRpcRow[]).map((row) => {
@@ -107,50 +117,7 @@ export default function MessagesInboxScreen({ embedded = false, asTab = false }:
           } satisfies Conversation;
         });
 
-        // Merge conservando mensajes locales más recientes si llegaron por Realtime
-        const current = getCachedInbox();
-        const mergedMap = new Map<string, Conversation>();
-        for (const conv of current) {
-          mergedMap.set(conv.otherId, conv);
-        }
-        for (const conv of incoming) {
-          const existing = mergedMap.get(conv.otherId);
-          if (!existing) {
-            mergedMap.set(conv.otherId, conv);
-            continue;
-          }
-          const existingTime = new Date(existing.lastAt).getTime();
-          const incomingTime = new Date(conv.lastAt).getTime();
-          let next: Conversation;
-          if (existingTime > incomingTime) {
-            next = {
-              ...conv,
-              lastBody: existing.lastBody,
-              lastAt: existing.lastAt,
-              lastMessageId: existing.lastMessageId ?? conv.lastMessageId,
-              lastFromMe: existing.lastFromMe ?? conv.lastFromMe,
-              lastStatus: existing.lastStatus ?? conv.lastStatus,
-            };
-          } else if (
-            existing.lastMessageId &&
-            conv.lastMessageId &&
-            existing.lastMessageId === conv.lastMessageId
-          ) {
-            next = {
-              ...conv,
-              lastStatus: conv.lastStatus ?? existing.lastStatus,
-              lastFromMe: conv.lastFromMe ?? existing.lastFromMe,
-            };
-          } else {
-            next = conv;
-          }
-          if (existing.unread === 0 && next.unread > 0 && existingTime >= incomingTime) {
-            next = { ...next, unread: 0 };
-          }
-          mergedMap.set(conv.otherId, next);
-        }
-
-        const next = sortByLastAtDesc(Array.from(mergedMap.values()));
+        const next = mergeInboxFromServer(getCachedInbox(), incoming, before, INBOX_PAGE);
         setCachedInbox(next);
         setItems(next);
       } catch (err) {
@@ -416,6 +383,12 @@ export default function MessagesInboxScreen({ embedded = false, asTab = false }:
               return (
                 <Pressable
                   onPress={() => handleOpenConversation(item)}
+                  onLongPress={() => {
+                    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => undefined);
+                    setSelected(item);
+                  }}
+                  delayLongPress={300}
+                  accessibilityHint="Mantén pulsado para eliminar o bloquear"
                   accessibilityRole="button"
                   accessibilityLabel={`Conversación con ${item.name}. ${previewText}. ${
                     item.unread > 0 ? `${item.unread} no leídos.` : ""
@@ -424,7 +397,7 @@ export default function MessagesInboxScreen({ embedded = false, asTab = false }:
                     borderRadius: 16,
                     borderWidth: 1,
                     borderColor: colors.border,
-                    backgroundColor: colors.surface,
+                    backgroundColor: selected?.otherId === item.otherId ? `${colors.primary}22` : colors.surface,
                     paddingHorizontal: 14,
                     paddingVertical: 12,
                     marginBottom: 10,
@@ -461,7 +434,10 @@ export default function MessagesInboxScreen({ embedded = false, asTab = false }:
 
                     <View className="flex-1">
                       <View className="flex-row items-center justify-between">
-                        <Text className="text-base font-bold text-foreground">{item.name}</Text>
+                        <View style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 5, marginRight: 8 }}>
+                          <Text numberOfLines={1} className="text-base font-bold text-foreground" style={{ flexShrink: 1 }}>{item.name}</Text>
+                          {blockStates.get(item.otherId) === "me" ? <MaterialIcons name="block" size={15} color={colors.error} accessibilityLabel="Bloqueado" /> : null}
+                        </View>
                         <Text className="text-xs text-muted">{formattedDate}</Text>
                       </View>
 
@@ -470,16 +446,8 @@ export default function MessagesInboxScreen({ embedded = false, asTab = false }:
                           {!draft && item.lastFromMe && item.lastStatus ? (
                             item.lastStatus === "failed" ? (
                               <MaterialIcons name="error-outline" size={14} color={colors.error} />
-                            ) : item.lastStatus === "sending" ? (
-                              <MaterialIcons name="schedule" size={14} color={colors.muted} />
-                            ) : item.lastStatus === "sent" ? (
-                              <MaterialIcons name="done" size={14} color={colors.muted} />
                             ) : (
-                              <MaterialIcons
-                                name="done-all"
-                                size={14}
-                                color={item.lastStatus === "read" ? "#38BDF8" : colors.muted}
-                              />
+                              <MessageTicks status={item.lastStatus} />
                             )
                           ) : null}
                           <Text
@@ -522,6 +490,14 @@ export default function MessagesInboxScreen({ embedded = false, asTab = false }:
           />
         </>
       )}
+      {selected ? (
+        <ConversationActions
+          otherId={selected.otherId}
+          name={selected.name}
+          blockState={blockStates.get(selected.otherId) ?? "none"}
+          onClose={() => setSelected(null)}
+        />
+      ) : null}
     </ScreenContainer>
   );
 }

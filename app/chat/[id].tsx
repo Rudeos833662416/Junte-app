@@ -37,7 +37,10 @@ import { useVoiceRecorder } from "@/hooks/use-voice-recorder";
 import { ChatMediaViewer } from "@/components/chat-media-viewer";
 import { JuntaVideoPlayer } from "@/components/junta-video-player";
 import { ChatMessageActions } from "@/components/chat-message-actions";
-import { ChatVisualBody, ChatVoiceBody } from "@/components/chat-message-media";
+import { ChatVisualBody } from "@/components/chat-message-media";
+import { ChatVoiceBody } from "@/components/chat-voice-player";
+import { ConversationActions, confirmBlockChange } from "@/components/conversation-actions";
+import { useBlockStates } from "@/lib/blocking";
 import { ChatVoiceRecorderBar } from "@/components/chat-voice-recorder-bar";
 import { ChatQuickCamera, type QuickCameraAsset } from "@/components/chat-quick-camera";
 import { StoryVideoEditor, type StoryVideoEditorResult } from "@/components/story-video-editor";
@@ -138,6 +141,8 @@ export default function ChatScreen() {
   const [voiceHint, setVoiceHint] = useState(false);
   const [replyTarget, setReplyTarget] = useState<Message | null>(null);
   const [actionsMessage, setActionsMessage] = useState<Message | null>(null);
+  const [chatMenuVisible, setChatMenuVisible] = useState(false);
+  const blockState = useBlockStates(userId).get(otherId ?? "") ?? "none";
   const [quickCameraVisible, setQuickCameraVisible] = useState(false);
   const [attachmentSheetVisible, setAttachmentSheetVisible] = useState(false);
   const [videoEditor, setVideoEditor] = useState<{ asset: QuickCameraAsset; durationMs: number } | null>(null);
@@ -156,6 +161,9 @@ export default function ChatScreen() {
   const flushOutboundRef = useRef<() => Promise<void>>(async () => undefined);
   const autoRetriedRef = useRef(false);
   const listRef = useRef<FlatList<Message>>(null);
+  /** Al eliminar la conversación, una carga en curso no debe volver a guardarla. */
+  const deletedRef = useRef(false);
+  const voiceRequestRef = useRef(0);
   const audioPlayer = useAudioPlayer();
   const typingChannelRef = useRef<ReturnType<typeof supabase.channel> | null>(null);
   const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -167,6 +175,7 @@ export default function ChatScreen() {
 
   /** Única vía para cambiar los mensajes: mantiene pantalla y caché idénticas. */
   const commit = useCallback((update: (current: Message[]) => Message[]) => {
+    if (deletedRef.current) return;
     const next = update(messagesRef.current);
     if (next === messagesRef.current) return;
     messagesRef.current = next;
@@ -325,8 +334,16 @@ export default function ChatScreen() {
       return () => {
         focusedRef.current = false;
         setActiveChatId(null);
+        // Al salir del chat no queda ningún audio sonando ni una descarga a punto de sonar.
+        voiceRequestRef.current += 1;
+        setPlayingKey(null);
+        try {
+          audioPlayer.pause();
+        } catch {
+          /* reproductor ya liberado */
+        }
       };
-    }, [loadMessages, otherId]),
+    }, [audioPlayer, loadMessages, otherId]),
   );
 
   useEffect(() => {
@@ -628,6 +645,7 @@ export default function ChatScreen() {
   });
 
   const startVoice = () => {
+    voiceRequestRef.current += 1;
     try {
       audioPlayer.pause();
     } catch {
@@ -638,8 +656,10 @@ export default function ChatScreen() {
     voice.start();
   };
 
-  const toggleVoicePlayback = async (message: Message) => {
+  /** Un solo reproductor para todo el chat: cargar otra nota detiene la anterior. */
+  const toggleVoicePlayback = async (message: Message, startAt = 0) => {
     const key = message.client_message_id ?? message.id;
+    const request = ++voiceRequestRef.current;
     try {
       if (playingKey === key) {
         if (audioPlayer.playing) {
@@ -650,13 +670,18 @@ export default function ChatScreen() {
         audioPlayer.play();
         return;
       }
+      audioPlayer.pause();
       const uri = (message.audio_path ? await resolveCachedChatAudio(message.audio_path) : null) ?? message.audio_url;
+      // Mientras se descargaba se tocó otra nota, se empezó a grabar o se salió del chat.
+      if (request !== voiceRequestRef.current) return;
       if (!uri) {
         Alert.alert("Audio no disponible", "Revisa tu conexión e inténtalo de nuevo.");
         return;
       }
-      setPlayingKey(key);
       audioPlayer.replace(uri);
+      setPlayingKey(key);
+      if (startAt > 0) await audioPlayer.seekTo((startAt * (message.duration_ms ?? 0)) / 1000);
+      if (request !== voiceRequestRef.current) return;
       audioPlayer.play();
     } catch {
       /* SharedObject de expo-audio ya liberado o no listo */
@@ -778,10 +803,10 @@ export default function ChatScreen() {
         <ChatVoiceBody
           item={item}
           mine={mine}
-          colors={colors}
           active={playingKey === (item.client_message_id ?? item.id)}
           player={audioPlayer}
           onToggle={() => void toggleVoicePlayback(item)}
+          onStartAt={(fraction) => void toggleVoicePlayback(item, fraction)}
           onLongPress={onLongPress}
         />
       );
@@ -889,6 +914,18 @@ export default function ChatScreen() {
               ) : null}
             </View>
           </View>
+          <Pressable
+            onPress={() => {
+              Keyboard.dismiss();
+              setChatMenuVisible(true);
+            }}
+            hitSlop={6}
+            accessibilityRole="button"
+            accessibilityLabel="Opciones de la conversación"
+            style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center" }}
+          >
+            <MaterialIcons name="more-vert" size={24} color={colors.foreground} />
+          </Pressable>
         </View>
 
         <ChatOfflineBanner visible={isOffline} color={colors.muted} background={colors.surface} border={colors.border} />
@@ -990,6 +1027,18 @@ export default function ChatScreen() {
               </KeyboardSafeView>
             </Modal>
           ) : null}
+          {blockState !== "none" ? (
+            <View style={{ minHeight: 48, flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 14, paddingVertical: 8, borderRadius: 16, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface }}>
+              <Text style={{ flex: 1, color: colors.foreground, fontSize: 14 }}>
+                {blockState === "me" ? `Bloqueaste a ${otherName}.` : "No puedes enviar mensajes en este chat."}
+              </Text>
+              {blockState === "me" && otherId ? (
+                <Pressable onPress={() => confirmBlockChange(otherId, otherName, false)} accessibilityRole="button" accessibilityLabel={`Desbloquear a ${otherName}`} style={{ minHeight: 44, justifyContent: "center" }}>
+                  <Text style={{ color: colors.primary, fontWeight: "800" }}>Desbloquear</Text>
+                </Pressable>
+              ) : null}
+            </View>
+          ) : (
           <View className="flex-row items-end gap-2">
             {voice.active ? (
               <ChatVoiceRecorderBar
@@ -1052,6 +1101,7 @@ export default function ChatScreen() {
               <MaterialIcons name={(hasText && !voice.active) || voice.locked ? "send" : "mic"} size={22} color={colors.background} />
             </VoiceRecordGestureButton>
           </View>
+          )}
         </View>
       </KeyboardSafeView>
       <Modal visible={attachmentSheetVisible} transparent animationType="slide" onRequestClose={() => setAttachmentSheetVisible(false)}>
@@ -1070,6 +1120,18 @@ export default function ChatScreen() {
       </Modal>
       <ChatQuickCamera visible={quickCameraVisible} onClose={() => setQuickCameraVisible(false)} onPick={handleQuickCameraAsset} />
       {videoEditor ? <StoryVideoEditor visible uri={videoEditor.asset.uri} durationMs={videoEditor.durationMs} fileSizeBytes={videoEditor.asset.fileSize} onCancel={() => setVideoEditor(null)} onPublish={publishEditedVideo} /> : null}
+      {chatMenuVisible && otherId ? (
+        <ConversationActions
+          otherId={otherId}
+          name={otherName}
+          blockState={blockState}
+          onClose={() => setChatMenuVisible(false)}
+          onDelete={() => {
+            deletedRef.current = true;
+            router.back();
+          }}
+        />
+      ) : null}
       {actionsMessage && actionsPolicy ? (
         <ChatMessageActions
           key={actionsMessage.id}
