@@ -3,7 +3,6 @@ import { Alert } from "react-native";
 import * as ImagePicker from "expo-image-picker";
 import {
   compressImageForUpload,
-  resolveCachedChatMedia,
   uploadUriToStorage,
 } from "@/lib/media-upload";
 
@@ -33,10 +32,37 @@ export type ChatMediaMessageFields = {
   overlay_text: string | null;
 };
 
+/** Recibe el archivo por parámetro: sirve igual para el primer envío y para reintentar. */
+export async function uploadChatMedia(
+  media: PendingChatMedia,
+  caption: string,
+  senderId: string,
+  recipientId: string,
+  clientMessageId: string,
+): Promise<ChatMediaMessageFields> {
+  const isVideo = media.kind === "video";
+  if (isVideo && (media.fileSize ?? 0) > MAX_CHAT_VIDEO_BYTES) throw new Error("Vídeo demasiado pesado. Máximo 45 MB.");
+  const prepared = isVideo
+    ? { uri: media.uri, mimeType: media.mimeType }
+    : await compressImageForUpload(media.uri, "feed");
+  const mediaPath = `${senderId}/${recipientId}/${clientMessageId}.${isVideo ? "mp4" : "jpg"}`;
+  await uploadUriToStorage("chat-media", mediaPath, prepared.uri, prepared.mimeType);
+  return {
+    kind: media.kind,
+    media_path: mediaPath,
+    media_type: prepared.mimeType,
+    body: caption.trim(),
+    duration_ms: isVideo ? media.durationMs ?? null : null,
+    trim_start_ms: isVideo ? media.trimStartMs ?? 0 : null,
+    trim_end_ms: isVideo ? media.trimEndMs ?? media.durationMs ?? null : null,
+    is_muted: isVideo ? Boolean(media.isMuted) : false,
+    overlay_text: isVideo ? media.overlayText ?? null : null,
+  };
+}
+
 export function useChatMedia() {
   const [pending, setPending] = useState<PendingChatMedia | null>(null);
   const [caption, setCaption] = useState("");
-  const [uploading, setUploading] = useState(false);
 
   const setPendingMedia = useCallback((media: PendingChatMedia) => {
     setPending(media);
@@ -102,58 +128,12 @@ export function useChatMedia() {
     }
   }, []);
 
-  const uploadAndBuildFields = useCallback(
-    async (
-      senderId: string,
-      recipientId: string,
-      clientMessageId: string,
-    ): Promise<ChatMediaMessageFields | null> => {
-      if (!pending || uploading) return null;
-      setUploading(true);
-      try {
-        let uploadUri = pending.uri;
-        let mimeType = pending.mimeType;
-        let ext = pending.kind === "video" ? "mp4" : "jpg";
-
-        if (pending.kind === "image") {
-          const prepared = await compressImageForUpload(pending.uri, "feed");
-          uploadUri = prepared.uri;
-          mimeType = prepared.mimeType;
-          ext = "jpg";
-        } else if ((pending.fileSize ?? 0) > MAX_CHAT_VIDEO_BYTES) {
-          Alert.alert("Vídeo demasiado pesado", "Máximo 45 MB.");
-          return null;
-        }
-
-        const mediaPath = `${senderId}/${recipientId}/${clientMessageId}.${ext}`;
-        await uploadUriToStorage("chat-media", mediaPath, uploadUri, mimeType);
-        return {
-          kind: pending.kind,
-          media_path: mediaPath,
-          media_type: mimeType,
-          body: caption.trim(),
-          duration_ms: pending.kind === "video" ? (pending.durationMs ?? null) : null,
-          trim_start_ms: pending.kind === "video" ? (pending.trimStartMs ?? 0) : null,
-          trim_end_ms: pending.kind === "video" ? (pending.trimEndMs ?? pending.durationMs ?? null) : null,
-          is_muted: pending.kind === "video" ? Boolean(pending.isMuted) : false,
-          overlay_text: pending.kind === "video" ? pending.overlayText ?? null : null,
-        };
-      } finally {
-        setUploading(false);
-      }
-    },
-    [pending, caption, uploading],
-  );
-
   return {
     pending,
     caption,
     setCaption,
-    uploading,
     setPendingMedia,
     pickMedia,
     clearPending,
-    uploadAndBuildFields,
-    resolveMediaUrl: resolveCachedChatMedia,
   };
 }

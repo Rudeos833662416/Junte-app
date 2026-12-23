@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import {
-  Animated,
   ActivityIndicator,
   Alert,
+  AppState,
   FlatList,
   Keyboard,
   KeyboardAvoidingView,
+  Linking,
   Modal,
   Platform,
   Pressable,
@@ -29,25 +30,21 @@ import { MaterialIcons } from "@expo/vector-icons";
 import * as Clipboard from "expo-clipboard";
 import * as Haptics from "expo-haptics";
 import * as Location from "expo-location";
-import {
-  RecordingPresets,
-  requestRecordingPermissionsAsync,
-  useAudioPlayer,
-  useAudioPlayerStatus,
-  useAudioRecorder,
-  useAudioRecorderState,
-} from "expo-audio";
-import { chatMediaLocalUri, resolveCachedChatAudio, resolveCachedChatMedia, uploadUriToStorage } from "@/lib/media-upload";
-import { getCachedSignedUrl } from "@/lib/signed-url-cache";
-import { useChatMedia } from "@/hooks/use-chat-media";
+import { useAudioPlayer } from "expo-audio";
+import { resolveCachedChatAudio, uploadUriToStorage } from "@/lib/media-upload";
+import { uploadChatMedia, useChatMedia, type PendingChatMedia } from "@/hooks/use-chat-media";
+import { useVoiceRecorder } from "@/hooks/use-voice-recorder";
 import { ChatMediaViewer } from "@/components/chat-media-viewer";
 import { JuntaVideoPlayer } from "@/components/junta-video-player";
 import { ChatMessageActions } from "@/components/chat-message-actions";
+import { ChatVisualBody, ChatVoiceBody } from "@/components/chat-message-media";
+import { ChatVoiceRecorderBar } from "@/components/chat-voice-recorder-bar";
 import { ChatQuickCamera, type QuickCameraAsset } from "@/components/chat-quick-camera";
 import { StoryVideoEditor, type StoryVideoEditorResult } from "@/components/story-video-editor";
 import { SwipeableMessageBubble } from "@/components/swipeable-message-bubble";
 import { VoiceRecordGestureButton } from "@/components/voice-record-gesture-button";
 import {
+  clearDraft,
   flushChatStorePersist,
   getCachedMessagesSync,
   getDraft,
@@ -55,22 +52,22 @@ import {
   hydrateChatStore,
   hydrateConversation,
   markInboxConversationRead,
-  mergeCachedMessage,
+  mergeCachedMessages,
+  messagePreviewText,
   setCachedConversation,
   setDraft,
-  clearDraft,
+  syncInboxPreview,
 } from "@/lib/chat-store";
 import { ChatComposerInput } from "@/components/chat-composer-input";
-import { ChatMessageRow } from "@/components/chat-message-row";
+import { ChatMessageRow, type ChatRowMessage } from "@/components/chat-message-row";
 import { ChatOfflineBanner } from "@/components/chat-offline-banner";
-import { downloadIntoCache } from "@/lib/media-cache";
 import { getChatMessageActionPolicy } from "@/lib/chat-message-actions-policy";
 import { AVATAR_CACHE_POLICY, avatarSource } from "@/lib/avatar-cache";
-import { subscribeNetworkState } from "@/lib/network-state";
-import type { ChatRowMessage } from "@/components/chat-message-row";
 import {
-  countMessageReactions,
+  CHAT_MESSAGE_COLUMNS,
+  findOldestUnreadIndex,
   newClientMessageId,
+  reconcileLatestPage,
   toChatMessage,
   type ChatMessage,
 } from "@/lib/chat-message-model";
@@ -78,98 +75,67 @@ import { useChatUnreadScroll } from "@/hooks/use-chat-unread-scroll";
 import { useChatNetworkFlush } from "@/hooks/use-chat-network-flush";
 
 const MAX_VOICE_DURATION_MS = 15 * 60 * 1000;
+const PAGE_SIZE = 50;
+const DELTA_LIMIT = 200;
 
 type Message = ChatMessage;
 
-function toMessage(row: ChatRowMessage): Message {
-  return toChatMessage(row);
+/** Envíos en curso en toda la app: evita duplicar un mensaje al reintentar o reabrir el chat. */
+const outboundInFlight = new Set<string>();
+/** Conversaciones ya sincronizadas por completo en esta sesión; después basta con pedir los cambios. */
+const syncedConversations = new Set<string>();
+
+const isLocalUri = (uri?: string | null): uri is string => Boolean(uri && (uri.startsWith("file:") || uri.startsWith("/") || uri.startsWith("content:")));
+const remoteReplyId = (id?: string | null) => (id && !id.startsWith("local-") ? id : null);
+
+function withReplyPreviews(rows: Message[], known: readonly Message[]) {
+  return rows.map((row) => {
+    if (!row.reply_to_message_id || row.reply_to_body) return row;
+    const parent = rows.find((item) => item.id === row.reply_to_message_id) ?? known.find((item) => item.id === row.reply_to_message_id);
+    return parent ? { ...row, reply_to_body: messagePreviewText(parent), reply_to_sender_id: parent.sender_id } : row;
+  });
 }
 
-async function withSignedAudioUrl(message: Message) {
-  if (!message.audio_path) return message;
-  if (message.audio_url && (message.audio_url.startsWith("file:") || message.audio_url.startsWith("/"))) {
-    return message;
-  }
-  const localOrSigned = await resolveCachedChatAudio(message.audio_path);
-  if (localOrSigned) return { ...message, audio_url: localOrSigned };
-  return message;
-}
-
-async function withSignedMediaUrl(message: Message) {
-  if (!message.media_path) return message;
-  if (message.media_url && (message.media_url.startsWith("file:") || message.media_url.startsWith("/"))) {
-    return message;
-  }
-  const url = await resolveCachedChatMedia(message.media_path);
-  if (url) return { ...message, media_url: url };
-  return message;
-}
-
-
-async function prefetchChatMedia(rows: Message[]) {
-  try {
-    for (const row of rows) {
-      if (row.media_path && row.media_url && row.media_url.startsWith("http")) {
-        const local = chatMediaLocalUri("chat-media", row.media_path);
-        if (local) void downloadIntoCache(row.media_url, local);
-      }
-      if (row.audio_path && row.audio_url && row.audio_url.startsWith("http")) {
-        const local = chatMediaLocalUri("chat-audio", row.audio_path);
-        if (local) void downloadIntoCache(row.audio_url, local);
-      }
-    }
-  } catch {
-    /* prefetch best-effort */
-  }
+function policyFor(message: Message, userId: string) {
+  return getChatMessageActionPolicy({
+    id: message.id,
+    senderId: message.sender_id,
+    currentUserId: userId,
+    pending: Boolean(message.pending || message.mutationStatus === "failed"),
+    deleted: Boolean(message.deleted_at),
+    hasMedia: Boolean(message.media_path || message.audio_path || message.location_payload || message.media_url || message.audio_url),
+    failed: message.mutationStatus === "failed",
+  });
 }
 
 export default function ChatScreen() {
-
   const colors = useColors();
   const { user } = useAuth({ autoFetch: true });
+  const userId = user?.id;
   const { revision } = useAppRefresh();
   const { id: otherIdParam, name: routeName, avatarUrl: routeAvatar } = useLocalSearchParams<{ id: string; name?: string; avatarUrl?: string }>();
   const otherId = Array.isArray(otherIdParam) ? otherIdParam[0] : otherIdParam;
   const initialName = Array.isArray(routeName) ? routeName[0] : routeName;
   const initialAvatar = Array.isArray(routeAvatar) ? routeAvatar[0] : routeAvatar;
   const textMutationQueue = useMemo(
-    () => user?.id && otherId ? new MutationQueue<{ body: string; replyToMessageId: string | null }>({ userId: user.id, entity: `chat:${otherId}` }) : null,
-    [otherId, user?.id],
+    () => (userId && otherId ? new MutationQueue<{ body: string; replyToMessageId: string | null }>({ userId, entity: `chat:${otherId}` }) : null),
+    [otherId, userId],
   );
   const insets = useSafeAreaInsets();
   const [messages, setMessages] = useState<Message[]>(() => (otherId ? (getCachedMessagesSync(otherId) as Message[]) : []));
+  const messagesRef = useRef(messages);
   const [draft, setDraftState] = useState(() => (otherId ? getDraft(otherId) : ""));
   const [otherName, setOtherName] = useState(initialName || "Chat");
   const [otherAvatar, setOtherAvatar] = useState<string | null>(initialAvatar || null);
   const [loading, setLoading] = useState(() => !otherId || getCachedMessagesSync(otherId).length === 0);
   const [loadingOlder, setLoadingOlder] = useState(false);
+  const loadingOlderRef = useRef(false);
   const [hasMoreMessages, setHasMoreMessages] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [isOtherTyping, setIsOtherTyping] = useState(false);
   const [isOtherOnline, setIsOtherOnline] = useState(false);
-  const [voiceSending, setVoiceSending] = useState(false);
-  const [voiceLocked, setVoiceLocked] = useState(false);
-  const [playingAudioPath, setPlayingAudioPath] = useState<string | null>(null);
-  const voicePlaybackSpeed = 1;
-  const [voiceUiActive, setVoiceUiActive] = useState(false);
-  const micPermissionGrantedRef = useRef(false);
-  const holdCancelledEarlyRef = useRef(false);
-  const isStoppingVoiceRef = useRef(false);
-  const voiceRecordStartedAtRef = useRef<number | null>(null);
-  const voiceUiActiveRef = useRef(false);
-  const recorderPreparedRef = useRef(false);
-  const hapticPromiseRef = useRef<Promise<void> | null>(null);
-  const stopAndSendVoiceRecordingRef = useRef<() => Promise<void>>(async () => undefined);
-
-  const triggerHaptic = (style: Haptics.ImpactFeedbackStyle) => {
-    if (hapticPromiseRef.current) return;
-    hapticPromiseRef.current = Haptics.impactAsync(style)
-      .catch(() => undefined)
-      .finally(() => {
-        hapticPromiseRef.current = null;
-      });
-  };
-
+  const [playingKey, setPlayingKey] = useState<string | null>(null);
+  const [voiceHint, setVoiceHint] = useState(false);
   const [replyTarget, setReplyTarget] = useState<Message | null>(null);
   const [actionsMessage, setActionsMessage] = useState<Message | null>(null);
   const [quickCameraVisible, setQuickCameraVisible] = useState(false);
@@ -180,267 +146,144 @@ export default function ChatScreen() {
   const [keyboardHeight, setKeyboardHeight] = useState(0);
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const [pendingNewBelow, setPendingNewBelow] = useState(0);
+  // Se fija al abrir el chat: el separador no salta con cada mensaje nuevo.
+  const [unreadAnchor, setUnreadAnchor] = useState<{ id: string; count: number } | null>(null);
+  const unreadAnchorDoneRef = useRef(false);
   const showScrollToBottomRef = useRef(false);
+  const focusedRef = useRef(false);
+  const hiddenIdsRef = useRef(new Set<string>());
   const loadMessagesRef = useRef<() => Promise<void>>(async () => undefined);
+  const flushOutboundRef = useRef<() => Promise<void>>(async () => undefined);
+  const autoRetriedRef = useRef(false);
   const listRef = useRef<FlatList<Message>>(null);
-  const { onScrollToIndexFailed } = useChatUnreadScroll({
-    listRef,
-    otherId,
-    myUserId: user?.id,
-    messagesLength: messages.length,
-    loading,
-  });
-
-  const unreadMeta = useMemo(() => {
-    if (!user?.id) return { index: -1, count: 0 };
-    let count = 0;
-    let index = -1;
-    for (let i = 0; i < messages.length; i++) {
-      const message = messages[i];
-      if (
-        message.sender_id !== user.id &&
-        !message.read_at &&
-        !message.pending &&
-        !message.deleted_at
-      ) {
-        count += 1;
-        index = i;
-      }
-    }
-    return { index, count };
-  }, [messages, user?.id]);
-
-  const rowColors = useMemo(
-    () => ({
-      primary: colors.primary,
-      background: colors.background,
-      surface: colors.surface,
-      muted: colors.muted,
-      error: colors.error,
-    }),
-    [colors.primary, colors.background, colors.surface, colors.muted, colors.error],
-  );
-
-  const handlersRef = useRef({
-    onReply: (_row: ChatRowMessage) => undefined as void,
-    onLongPress: (_row: ChatRowMessage) => undefined as void,
-    onRetry: (_row: ChatRowMessage) => undefined as void,
-    renderBody: (_row: ChatRowMessage, _mine: boolean) => null as ReactNode,
-  });
-  const stableOnReply = useCallback((row: ChatRowMessage) => {
-    handlersRef.current.onReply(row);
-  }, []);
-  const stableOnLongPress = useCallback((row: ChatRowMessage) => {
-    handlersRef.current.onLongPress(row);
-  }, []);
-  const stableOnRetry = useCallback((row: ChatRowMessage) => {
-    handlersRef.current.onRetry(row);
-  }, []);
-  const stableRenderBody = useCallback((row: ChatRowMessage, isMine: boolean) => {
-    return handlersRef.current.renderBody(row, isMine);
-  }, []);
-
-  const replyPreviewOpacity = useRef(new Animated.Value(0)).current;
-  const replyPreviewTranslateY = useRef(new Animated.Value(8)).current;
-  const isMountedRef = useRef(true);
-  const isRecordingRef = useRef(false);
-  const isStartingRecordingRef = useRef(false);
-  const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
-  const recorderState = useAudioRecorderState(recorder, 250);
   const audioPlayer = useAudioPlayer();
-  const audioPlayerStatus = useAudioPlayerStatus(audioPlayer);
+  const typingChannelRef = useRef<ReturnType<typeof supabase.channel> | null>(null);
+  const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const typingSendTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const { onScrollToIndexFailed } = useChatUnreadScroll({ listRef, otherId, myUserId: userId, messagesLength: messages.length, loading });
+
+  const triggerHaptic = (style: Haptics.ImpactFeedbackStyle) => void Haptics.impactAsync(style).catch(() => undefined);
+
+  /** Única vía para cambiar los mensajes: mantiene pantalla y caché idénticas. */
+  const commit = useCallback((update: (current: Message[]) => Message[]) => {
+    const next = update(messagesRef.current);
+    if (next === messagesRef.current) return;
+    messagesRef.current = next;
+    setMessages(next);
+    if (otherId) setCachedConversation(otherId, next);
+  }, [otherId]);
+
+  const applyRows = useCallback((rows: Message[]) => {
+    const visible = rows.filter((row) => !hiddenIdsRef.current.has(row.id));
+    commit((current) => mergeCachedMessages(current, withReplyPreviews(visible, current)));
+  }, [commit]);
+
+  const patchMessage = useCallback((id: string, patch: Partial<Message>) => {
+    commit((current) => current.map((item) => (item.id === id ? { ...item, ...patch } : item)));
+  }, [commit]);
 
   useEffect(() => {
     void textMutationQueue?.hydrate();
   }, [textMutationQueue]);
 
-  const warmupRecorder = useCallback(async () => {
-    try {
-      if (!micPermissionGrantedRef.current) {
-        const perm = await requestRecordingPermissionsAsync();
-        micPermissionGrantedRef.current = Boolean(perm?.granted);
-        if (!perm?.granted) return false;
-      }
-      if (!recorderPreparedRef.current && !isRecordingRef.current && !isStoppingVoiceRef.current) {
-        await recorder.prepareToRecordAsync();
-        recorderPreparedRef.current = true;
-      }
-      return true;
-    } catch {
-      recorderPreparedRef.current = false;
-      return false;
-    }
-  }, [recorder]);
-
   useEffect(() => {
-    isRecordingRef.current = Boolean(recorderState.isRecording);
-  }, [recorderState.isRecording]);
-  const typingChannelRef = useRef<ReturnType<typeof supabase.channel> | null>(null);
-  const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const typingSendTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    isMountedRef.current = true;
     const showEvent = Platform.OS === "ios" ? "keyboardWillShow" : "keyboardDidShow";
     const hideEvent = Platform.OS === "ios" ? "keyboardWillHide" : "keyboardDidHide";
     const onShow = (e: { endCoordinates?: { height?: number } }) => {
-      if (isMountedRef.current) setKeyboardHeight(Math.max(0, e.endCoordinates?.height ?? 0));
+      setKeyboardHeight(Math.max(0, e.endCoordinates?.height ?? 0));
     };
     const onHide = () => {
-      if (isMountedRef.current) setKeyboardHeight(0);
+      setKeyboardHeight(0);
     };
     const showSub = Keyboard.addListener(showEvent, onShow);
     const hideSub = Keyboard.addListener(hideEvent, onHide);
     return () => {
-      isMountedRef.current = false;
       showSub.remove();
       hideSub.remove();
     };
   }, []);
 
-  const markMessagesDelivered = useCallback(
-    async (friendId: string) => {
-      if (!user) return;
-      const deliveredAt = new Date().toISOString();
-      const { error } = await supabase
-        .from("direct_messages")
-        .update({ delivered_at: deliveredAt })
-        .eq("sender_id", friendId)
-        .eq("recipient_id", user.id)
-        .is("delivered_at", null);
-      if (error) {
-        console.warn("Could not mark messages as delivered:", error.message);
-        return;
-      }
-      setMessages((current) => {
-        const next = current.map((message) =>
-          message.sender_id === friendId && !message.delivered_at
-            ? { ...message, delivered_at: deliveredAt }
-            : message,
-        );
-        if (otherId) setCachedConversation(otherId, next);
-        return next;
-      });
-    },
-    [otherId, user],
-  );
-
-  const markMessageAsRead = useCallback(
-    async (friendId: string) => {
-      if (!user) return;
-      const readAt = new Date().toISOString();
-      const { error } = await supabase
-        .from("direct_messages")
-        .update({ read_at: readAt, delivered_at: readAt })
-        .eq("sender_id", friendId)
-        .eq("recipient_id", user.id)
-        .is("read_at", null);
-      if (error) {
-        console.warn("Could not mark messages as read:", error.message);
-        return;
-      }
-      void markMessagesDelivered(friendId);
-      setMessages((current) => {
-        const next = current.map((message) =>
-          message.sender_id === friendId && !message.read_at
-            ? { ...message, read_at: readAt, delivered_at: message.delivered_at ?? readAt }
-            : message,
-        );
-        if (otherId) setCachedConversation(otherId, next);
-        return next;
-      });
-      markInboxConversationRead(friendId);
-    },
-    [markMessagesDelivered, otherId, user],
-  );
+  const markMessageAsRead = useCallback(async () => {
+    // Un chat tapado por otra pantalla o con la app en segundo plano no se ha leído.
+    if (!userId || !otherId || !focusedRef.current || AppState.currentState !== "active") return;
+    const readAt = new Date().toISOString();
+    const { error } = await supabase
+      .from("direct_messages")
+      .update({ read_at: readAt, delivered_at: readAt })
+      .eq("sender_id", otherId)
+      .eq("recipient_id", userId)
+      .is("read_at", null);
+    if (error) {
+      console.warn("Could not mark messages as read:", error.message);
+      return;
+    }
+    commit((current) => {
+      if (!current.some((item) => item.sender_id === otherId && !item.read_at)) return current;
+      return current.map((item) => (item.sender_id === otherId && !item.read_at ? { ...item, read_at: readAt, delivered_at: item.delivered_at ?? readAt } : item));
+    });
+    markInboxConversationRead(otherId);
+  }, [commit, otherId, userId]);
 
   const loadMessages = useCallback(async () => {
-    if (!user || !otherId) return;
-    const cached = getCachedMessagesSync(otherId) as Message[];
-    const hasCache = cached.length > 0;
-    if (!hasCache) setLoading(true);
-    else setLoading(false);
+    if (!userId || !otherId) return;
     setLoadError(null);
     markInboxConversationRead(otherId);
     try {
-      const newestLocal = getNewestMessageTimestamp(cached);
-      let query = supabase
-        .from("direct_messages")
-        .select("id, sender_id, recipient_id, body, created_at, updated_at, read_at, delivered_at, client_message_id, story_id, kind, audio_path, media_path, media_type, duration_ms, reply_to_message_id, edited_at, deleted_at, reactions, location_payload, trim_start_ms, trim_end_ms, is_muted, overlay_text")
-        .or(`and(sender_id.eq.${user.id},recipient_id.eq.${otherId}),and(sender_id.eq.${otherId},recipient_id.eq.${user.id})`)
-        .order("created_at", { ascending: false });
-      if (hasCache && newestLocal) {
-        query = query.gt("updated_at", newestLocal).limit(40);
-      } else {
-        query = query.limit(50);
+      // 1) Lo guardado en el teléfono se pinta ya, sin esperar red ni adjuntos.
+      await hydrateChatStore(userId);
+      await hydrateConversation(userId, otherId);
+      if (messagesRef.current.length === 0) {
+        const cached = getCachedMessagesSync(otherId) as Message[];
+        if (cached.length > 0) {
+          messagesRef.current = cached;
+          setMessages(cached);
+        }
       }
-      const { data, error } = await query;
-      if (error) throw error;
-      const rows = (data ?? []) as Message[];
-      if (!hasCache) setHasMoreMessages(rows.length >= 50);
-      const confirmed = rows.map((row) => {
-        const local = cached.find((m) => m.id === row.id);
-        return local ? { ...local, ...row, pending: false } : { ...row, pending: false };
-      });
-      // Los recibos antiguos pueden quedar fuera del delta por fecha: se consultan aparte.
-      const awaiting = cached.filter((m) => m.sender_id === user.id && !m.read_at && !m.pending).slice(0, 50);
-      if (awaiting.length > 0) {
-        void supabase
+      const known = messagesRef.current;
+      setLoading(known.length === 0);
+
+      // 2) La primera vez se sincroniza la última página; luego solo los cambios.
+      const syncKey = `${userId}:${otherId}`;
+      const newest = getNewestMessageTimestamp(known.filter((item) => !item.pending && !item.mutationStatus));
+      const conversation = () =>
+        supabase
           .from("direct_messages")
-          .select("id, read_at, delivered_at")
-          .in("id", awaiting.map((m) => m.id))
-          .then(({ data: receipts }) => {
-            if (!receipts?.length) return;
-            const byId = new Map(receipts.map((row) => [row.id, row]));
-            setMessages((current) => {
-              const next = current.map((m) => {
-                const receipt = byId.get(m.id);
-                return receipt ? { ...m, delivered_at: receipt.delivered_at ?? m.delivered_at, read_at: receipt.read_at ?? m.read_at } : m;
-              });
-              setCachedConversation(otherId, next);
-              return next;
-            });
-          });
+          .select(CHAT_MESSAGE_COLUMNS)
+          .or(`and(sender_id.eq.${userId},recipient_id.eq.${otherId}),and(sender_id.eq.${otherId},recipient_id.eq.${userId})`)
+          .order("created_at", { ascending: false });
+      let full = !newest || !syncedConversations.has(syncKey);
+      let rows: Message[] = [];
+      if (!full && newest) {
+        const { data, error } = await conversation().gt("updated_at", newest).limit(DELTA_LIMIT);
+        if (error) throw error;
+        rows = (data ?? []) as Message[];
+        full = rows.length >= DELTA_LIMIT;
       }
-      const withReplies = confirmed.map((msg) => {
-        if (!msg.reply_to_message_id || msg.reply_to_body) return msg;
-        const parent = confirmed.find((m) => m.id === msg.reply_to_message_id) || cached.find((m) => m.id === msg.reply_to_message_id);
-        return parent ? { ...msg, reply_to_body: parent.body, reply_to_sender_id: parent.sender_id } : msg;
-      });
-      void (async () => {
-        const signed = await Promise.all(
-          withReplies.map(async (base) => {
-            const withAudio = base.audio_url || !base.audio_path ? base : await withSignedAudioUrl(base);
-            const withMedia = withAudio.media_url || !withAudio.media_path ? withAudio : await withSignedMediaUrl(withAudio);
-            return withMedia;
-          }),
-        );
-        if (!otherId) return;
-        setMessages((current) => {
-          let next = current as Message[];
-          for (const row of signed) next = mergeCachedMessage(next, row) as Message[];
-          setCachedConversation(otherId, next);
-          void prefetchChatMedia(signed.slice(0, 12));
-          return next;
-        });
-      })();
-      if (withReplies.length > 0 || !hasCache) {
-        setMessages((current) => {
-          const base = hasCache ? current : [];
-          const confirmedIds = new Set(withReplies.map((message) => message.client_message_id).filter(Boolean));
-          const pending = base.filter((message) => message.pending && !confirmedIds.has(message.client_message_id));
-          let next = base;
-          for (const row of withReplies) next = mergeCachedMessage(next, { ...row, pending: false }) as Message[];
-          next = [...next.filter((m) => !m.pending), ...pending].sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
-          if (hasCache && next.length === current.length && next.every((msg, idx) => {
-            const prev = current[idx];
-            return prev && prev.id === msg.id && prev.read_at === msg.read_at && prev.delivered_at === msg.delivered_at && prev.body === msg.body && prev.deleted_at === msg.deleted_at && prev.edited_at === msg.edited_at && JSON.stringify(prev.reactions ?? {}) === JSON.stringify(msg.reactions ?? {});
-          })) return current;
-          setCachedConversation(otherId, next);
-          return next;
-        });
+      if (full) {
+        const { data, error } = await conversation().limit(PAGE_SIZE);
+        if (error) throw error;
+        rows = (data ?? []) as Message[];
+        setHasMoreMessages(rows.length >= PAGE_SIZE);
+        commit((current) => reconcileLatestPage(current, rows, PAGE_SIZE));
+        syncedConversations.add(syncKey);
       }
-      void markMessageAsRead(otherId);
+      applyRows(rows);
+
+      if (!unreadAnchorDoneRef.current) {
+        unreadAnchorDoneRef.current = true;
+        const oldest = findOldestUnreadIndex(messagesRef.current, userId);
+        if (oldest >= 0) {
+          const count = messagesRef.current.slice(0, oldest + 1).filter((item) => item.sender_id === otherId && !item.read_at && !item.deleted_at).length;
+          if (count > 0) setUnreadAnchor({ id: messagesRef.current[oldest].id, count });
+        }
+      }
+      setLoading(false);
+      void markMessageAsRead();
+      if (!autoRetriedRef.current) {
+        autoRetriedRef.current = true;
+        void flushOutboundRef.current();
+      }
       if (!initialName || !initialAvatar) {
         const profile = await supabase.from("public_profiles").select("name, avatar_url").eq("id", otherId).maybeSingle();
         if (profile.data?.name?.trim()) setOtherName(profile.data.name.trim());
@@ -448,111 +291,43 @@ export default function ChatScreen() {
       }
     } catch (error) {
       console.warn("Chat load failed:", error);
-      const local = getCachedMessagesSync(otherId) as Message[];
-      if (local.length > 0) {
-        setMessages((current) => (current.length > 0 ? current : local));
-        setLoadError("No se pudo actualizar la conversación. Conservamos los mensajes anteriores en este dispositivo.");
-      } else if (!hasCache) {
-        setLoadError("No se pudo actualizar la conversación. Revisa la conexión e inténtalo de nuevo.");
-      }
+      setLoadError(
+        messagesRef.current.length > 0
+          ? "No se pudo actualizar la conversación. Conservamos los mensajes anteriores en este dispositivo."
+          : "No se pudo actualizar la conversación. Revisa la conexión e inténtalo de nuevo.",
+      );
     } finally {
       setLoading(false);
     }
-  }, [initialAvatar, initialName, markMessageAsRead, otherId, user]);
-
-  loadMessagesRef.current = loadMessages;
-
-  const retryTextMessageRef = useRef<(message: Message) => Promise<void>>(async () => undefined);
-  const retryMediaMessageRef = useRef<(message: Message) => Promise<void>>(async () => undefined);
-
-  const flushPendingOutboundText = useCallback(async () => {
-    if (!user?.id || !otherId) return;
-    try {
-      await textMutationQueue?.hydrate();
-    } catch {
-      /* ignore */
-    }
-    const local = getCachedMessagesSync(otherId) as Message[];
-    const candidates = local.filter(
-      (m) =>
-        m.sender_id === user.id &&
-        Boolean(m.client_message_id) &&
-        (m.pending || m.mutationStatus === "failed"),
-    );
-    for (const message of candidates) {
-      try {
-        const looksMedia =
-          Boolean(message.media_url?.startsWith("file:") || message.media_url?.startsWith("/") || message.audio_url?.startsWith("file:")) ||
-          message.kind === "image" ||
-          message.kind === "video" ||
-          Boolean(message.media_path);
-        if (looksMedia && (message.media_url || message.audio_url)) {
-          await retryMediaMessageRef.current(message);
-        } else {
-          await retryTextMessageRef.current(message);
-        }
-      } catch (error) {
-        console.warn("Auto-retry outbound message failed:", error);
-      }
-    }
-  }, [otherId, textMutationQueue, user?.id]);
-
-  const { isOffline } = useChatNetworkFlush({
-    enabled: Boolean(user?.id && otherId),
-    onOnline: () => {
-      void loadMessagesRef.current();
-      void flushPendingOutboundText();
-    },
-  });
+  }, [applyRows, commit, initialAvatar, initialName, markMessageAsRead, otherId, userId]);
 
   const loadOlderMessages = useCallback(async () => {
-    if (!user || !otherId || loadingOlder || !hasMoreMessages || messages.length === 0) return;
-    const oldestCreatedAt = messages[messages.length - 1]?.created_at;
-    if (!oldestCreatedAt) return;
+    if (!userId || !otherId || loadingOlderRef.current || !hasMoreMessages) return;
+    const oldest = [...messagesRef.current].reverse().find((item) => !item.pending && !item.mutationStatus);
+    if (!oldest) return;
+    loadingOlderRef.current = true;
     setLoadingOlder(true);
     try {
       const { data, error } = await supabase
         .from("direct_messages")
-        .select("id, sender_id, recipient_id, body, created_at, read_at, delivered_at, client_message_id, story_id, kind, audio_path, media_path, media_type, duration_ms, reply_to_message_id, edited_at, deleted_at, reactions, location_payload, trim_start_ms, trim_end_ms, is_muted, overlay_text")
-        .or(`and(sender_id.eq.${user.id},recipient_id.eq.${otherId}),and(sender_id.eq.${otherId},recipient_id.eq.${user.id})`)
-        .lt("created_at", oldestCreatedAt)
+        .select(CHAT_MESSAGE_COLUMNS)
+        .or(`and(sender_id.eq.${userId},recipient_id.eq.${otherId}),and(sender_id.eq.${otherId},recipient_id.eq.${userId})`)
+        .lt("created_at", oldest.created_at)
         .order("created_at", { ascending: false })
-        .limit(100);
+        .limit(PAGE_SIZE);
       if (error) throw error;
-      setHasMoreMessages((data ?? []).length >= 100);
-      const older = await Promise.all((data ?? []).map(async (row) => withSignedMediaUrl(await withSignedAudioUrl(row as Message))));
-      if (older.length === 0) return;
-      setMessages((current) => {
-        const next = older.reduce((acc, message) => mergeCachedMessage(acc, { ...message, pending: false }) as Message[], current);
-        setCachedConversation(otherId, next);
-        return next;
-      });
+      const rows = (data ?? []) as Message[];
+      setHasMoreMessages(rows.length >= PAGE_SIZE);
+      applyRows(rows);
     } catch (error) {
       console.warn("Older chat messages load failed:", error);
     } finally {
+      loadingOlderRef.current = false;
       setLoadingOlder(false);
     }
-  }, [hasMoreMessages, loadingOlder, messages, otherId, user]);
+  }, [applyRows, hasMoreMessages, otherId, userId]);
 
-  useEffect(() => {
-    if (!user?.id) return;
-    void (async () => {
-      await hydrateChatStore(user.id);
-      if (!otherId) return;
-      await hydrateConversation(user.id, otherId);
-      const cached = getCachedMessagesSync(otherId) as Message[];
-      if (cached.length === 0) return;
-      const resolved = await Promise.all(
-        cached.slice(0, 80).map(async (row) => withSignedMediaUrl(await withSignedAudioUrl(row))),
-      );
-      setMessages((current) => (current.length === 0 ? (resolved as Message[]) : current));
-      void prefetchChatMedia(resolved.slice(0, 12) as Message[]);
-      setLoading(false);
-    })();
-    return () => {
-      void flushChatStorePersist();
-    };
-  }, [otherId, user?.id]);
+  useEffect(() => () => void flushChatStorePersist(), []);
 
   useEffect(() => {
     if (revision > 0) void loadMessages();
@@ -560,43 +335,35 @@ export default function ChatScreen() {
 
   useFocusEffect(
     useCallback(() => {
+      focusedRef.current = true;
       setActiveChatId(otherId ?? null);
       void dismissChatNotificationsForPeer(otherId);
       void loadMessages();
-      return () => setActiveChatId(null);
+      return () => {
+        focusedRef.current = false;
+        setActiveChatId(null);
+      };
     }, [loadMessages, otherId]),
   );
 
   useEffect(() => {
-    if (!user || !otherId) return;
-    const channel = supabase.channel(`direct-messages-${user.id}-${otherId}`);
+    if (!userId || !otherId) return;
+    const channel = supabase.channel(`direct-messages-${userId}-${otherId}`);
     let hasSubscribed = false;
     const isCurrentChatRow = (row: Message) =>
-      (row.sender_id === user.id && row.recipient_id === otherId) ||
-      (row.sender_id === otherId && row.recipient_id === user.id);
-    const upsertRow = async (row: Message, isInsert = false) => {
+      (row.sender_id === userId && row.recipient_id === otherId) || (row.sender_id === otherId && row.recipient_id === userId);
+    const upsertRow = (row: Message, isInsert = false) => {
       if (!isCurrentChatRow(row)) return;
-      if (isInsert && row.sender_id === otherId && showScrollToBottomRef.current) {
-        setPendingNewBelow((n) => n + 1);
-      }
-      const hydrated = await withSignedMediaUrl(await withSignedAudioUrl(row));
-      setMessages((current) => {
-        const next = mergeCachedMessage(current, { ...hydrated, pending: false });
-        setCachedConversation(otherId, next);
-        return next as Message[];
-      });
-      if (row.sender_id === otherId) void markMessageAsRead(otherId);
+      const incoming = isInsert && row.sender_id === otherId;
+      if (incoming && showScrollToBottomRef.current) setPendingNewBelow((count) => count + 1);
+      if (incoming) setIsOtherTyping(false);
+      applyRows([row]);
+      if (incoming) void markMessageAsRead();
     };
-    channel.on("postgres_changes", { event: "INSERT", schema: "public", table: "direct_messages", filter: `recipient_id=eq.${user.id}` }, (payload) => {
-      const row = payload.new as Message;
-      if (row.sender_id === otherId) void upsertRow(row, true);
-    });
-    channel.on("postgres_changes", { event: "INSERT", schema: "public", table: "direct_messages", filter: `sender_id=eq.${user.id}` }, (payload) => {
-      const row = payload.new as Message;
-      if (row.recipient_id === otherId) void upsertRow(row);
-    });
-    channel.on("postgres_changes", { event: "UPDATE", schema: "public", table: "direct_messages", filter: `recipient_id=eq.${user.id}` }, (payload) => void upsertRow(payload.new as Message));
-    channel.on("postgres_changes", { event: "UPDATE", schema: "public", table: "direct_messages", filter: `sender_id=eq.${user.id}` }, (payload) => void upsertRow(payload.new as Message));
+    channel.on("postgres_changes", { event: "INSERT", schema: "public", table: "direct_messages", filter: `recipient_id=eq.${userId}` }, (payload) => upsertRow(payload.new as Message, true));
+    channel.on("postgres_changes", { event: "INSERT", schema: "public", table: "direct_messages", filter: `sender_id=eq.${userId}` }, (payload) => upsertRow(payload.new as Message, true));
+    channel.on("postgres_changes", { event: "UPDATE", schema: "public", table: "direct_messages", filter: `recipient_id=eq.${userId}` }, (payload) => upsertRow(payload.new as Message));
+    channel.on("postgres_changes", { event: "UPDATE", schema: "public", table: "direct_messages", filter: `sender_id=eq.${userId}` }, (payload) => upsertRow(payload.new as Message));
     channel.subscribe((status) => {
       if (status !== "SUBSCRIBED") return;
       if (hasSubscribed) void loadMessagesRef.current();
@@ -605,12 +372,12 @@ export default function ChatScreen() {
     return () => {
       void supabase.removeChannel(channel);
     };
-  }, [markMessageAsRead, otherId, user]);
+  }, [applyRows, markMessageAsRead, otherId, userId]);
 
   useEffect(() => {
-    if (!user || !otherId) return;
-    const channel = supabase.channel(`typing:${[user.id, otherId].sort().join(":")}`, {
-      config: { broadcast: { self: false }, presence: { key: user.id } },
+    if (!userId || !otherId) return;
+    const channel = supabase.channel(`typing:${[userId, otherId].sort().join(":")}`, {
+      config: { broadcast: { self: false }, presence: { key: userId } },
     });
     typingChannelRef.current = channel;
     channel.on("broadcast", { event: "typing" }, ({ payload }) => {
@@ -624,7 +391,7 @@ export default function ChatScreen() {
       setIsOtherOnline(Boolean(state[otherId]?.length));
     });
     void channel.subscribe(async (status) => {
-      if (status === "SUBSCRIBED") await channel.track({ userId: user.id });
+      if (status === "SUBSCRIBED") await channel.track({ userId: userId });
     });
     return () => {
       if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
@@ -632,27 +399,167 @@ export default function ChatScreen() {
       typingChannelRef.current = null;
       void supabase.removeChannel(channel);
     };
-  }, [otherId, user]);
+  }, [otherId, userId]);
 
   const updateDraft = (value: string) => {
     setDraftState(value);
     if (otherId) setDraft(otherId, value);
-    if (!typingChannelRef.current || !user) return;
+    if (!typingChannelRef.current || !userId) return;
     if (typingSendTimeoutRef.current) clearTimeout(typingSendTimeoutRef.current);
     typingSendTimeoutRef.current = setTimeout(() => {
-      void typingChannelRef.current?.send({ type: "broadcast", event: "typing", payload: { userId: user.id, typing: Boolean(value.trim()) } });
+      void typingChannelRef.current?.send({ type: "broadcast", event: "typing", payload: { userId: userId, typing: Boolean(value.trim()) } });
     }, 80);
   };
 
-  const cancelVoiceRecording = async () => {
-    holdCancelledEarlyRef.current = true;
-    voiceUiActiveRef.current = false;
-    isRecordingRef.current = false;
-    voiceRecordStartedAtRef.current = null;
-    recorderPreparedRef.current = false;
-    setVoiceUiActive(false);
-    setVoiceLocked(false);
-    try { await recorder.stop(); } catch { /* already stopped or released */ }
+  // ---------- Envío ----------
+
+  const markOutbound = (clientMessageId: string, state: "sending" | "failed") =>
+    commit((current) =>
+      current.map((item) =>
+        item.client_message_id === clientMessageId
+          ? { ...item, pending: state === "sending", mutationStatus: state === "failed" ? ("failed" as const) : undefined }
+          : item,
+      ),
+    );
+
+  /** Envía una vez. Si el servidor ya lo tenía (respuesta perdida), recupera la fila en vez de fallar. */
+  const deliver = async (message: Message, insert: () => PromiseLike<{ data: unknown; error: { code?: string; message?: string } | null }>) => {
+    const clientMessageId = message.client_message_id;
+    if (!clientMessageId || outboundInFlight.has(clientMessageId)) return true;
+    outboundInFlight.add(clientMessageId);
+    markOutbound(clientMessageId, "sending");
+    try {
+      let { data, error } = await insert();
+      if (error?.code === "23505") {
+        const existing = await supabase.from("direct_messages").select(CHAT_MESSAGE_COLUMNS).eq("client_message_id", clientMessageId).maybeSingle();
+        data = existing.data;
+        error = existing.error;
+      }
+      if (error) throw error;
+      await textMutationQueue?.rollback(clientMessageId);
+      if (data) applyRows([data as Message]);
+      return true;
+    } catch (error) {
+      const reason = friendlyChatError(error as { code?: string; message?: string });
+      console.warn("Chat send failed:", reason);
+      await textMutationQueue?.markFailed(clientMessageId, reason);
+      markOutbound(clientMessageId, "failed");
+      return reason;
+    } finally {
+      outboundInFlight.delete(clientMessageId);
+    }
+  };
+
+  const buildOutbound = (fields: Partial<Message> & { body: string }): Message | null => {
+    if (!user || !otherId) return null;
+    const clientMessageId = newClientMessageId();
+    return {
+      id: `local-${clientMessageId}`,
+      sender_id: user.id,
+      recipient_id: otherId,
+      created_at: new Date().toISOString(),
+      read_at: null,
+      delivered_at: null,
+      client_message_id: clientMessageId,
+      pending: true,
+      reply_to_message_id: replyTarget?.id ?? null,
+      reply_to_body: replyTarget ? messagePreviewText(replyTarget) : null,
+      reply_to_sender_id: replyTarget?.sender_id ?? null,
+      ...fields,
+    };
+  };
+
+  const showOutbound = (message: Message) => {
+    commit((current) => [message, ...current]);
+    setReplyTarget(null);
+    if (showScrollToBottomRef.current) listRef.current?.scrollToOffset({ offset: 0, animated: false });
+  };
+
+  const baseInsert = (message: Message) => ({
+    sender_id: message.sender_id,
+    recipient_id: message.recipient_id,
+    client_message_id: message.client_message_id,
+    reply_to_message_id: remoteReplyId(message.reply_to_message_id),
+  });
+
+  const retryTextMessage = (message: Message) =>
+    deliver(message, () => supabase.from("direct_messages").insert({ ...baseInsert(message), body: message.body }).select(CHAT_MESSAGE_COLUMNS).single());
+
+  const retryVoiceMessage = (message: Message) =>
+    deliver(message, async () => {
+      if (!isLocalUri(message.audio_url)) throw new Error("La grabación ya no está en el teléfono.");
+      const audioPath = `${message.sender_id}/${message.recipient_id}/${message.client_message_id}.m4a`;
+      await uploadUriToStorage("chat-audio", audioPath, message.audio_url, "audio/mp4");
+      return supabase
+        .from("direct_messages")
+        .insert({ ...baseInsert(message), body: message.body, kind: "voice_note", audio_path: audioPath, duration_ms: message.duration_ms })
+        .select(CHAT_MESSAGE_COLUMNS)
+        .single();
+    });
+
+  const retryMediaMessage = (message: Message, source?: PendingChatMedia) =>
+    deliver(message, async () => {
+      if (!isLocalUri(message.media_url)) throw new Error("El archivo ya no está en el teléfono.");
+      const isVideo = message.kind === "video";
+      const media: PendingChatMedia = source ?? {
+        uri: message.media_url,
+        kind: isVideo ? "video" : "image",
+        mimeType: message.media_type || (isVideo ? "video/mp4" : "image/jpeg"),
+        durationMs: message.duration_ms ?? undefined,
+        trimStartMs: message.trim_start_ms ?? undefined,
+        trimEndMs: message.trim_end_ms ?? undefined,
+        isMuted: message.is_muted ?? undefined,
+        overlayText: message.overlay_text,
+      };
+      const fields = await uploadChatMedia(media, message.body, message.sender_id, message.recipient_id, message.client_message_id!);
+      return supabase.from("direct_messages").insert({ ...baseInsert(message), ...fields }).select(CHAT_MESSAGE_COLUMNS).single();
+    });
+
+  const retryMessage = async (message: Message) => {
+    if (!user || message.sender_id !== user.id) return;
+    if (message.kind === "voice_note") return retryVoiceMessage(message);
+    if (message.kind === "image" || message.kind === "video") return retryMediaMessage(message);
+    return retryTextMessage(message);
+  };
+
+  const flushOutbound = async () => {
+    await textMutationQueue?.hydrate();
+    const waiting = messagesRef.current.filter((item) => item.sender_id === userId && item.client_message_id && (item.mutationStatus === "failed" || (item.pending && !outboundInFlight.has(item.client_message_id))));
+    // Del más antiguo al más nuevo, de uno en uno, para conservar el orden.
+    for (const message of waiting.reverse()) await retryMessage(message);
+  };
+
+  const sendMessage = async () => {
+    const body = draft.trim();
+    if (!otherId || !body) return;
+    const message = buildOutbound({ body });
+    if (!message) return;
+    setDraftState("");
+    clearDraft(otherId);
+    showOutbound(message);
+    await textMutationQueue?.register("send_text", { body, replyToMessageId: message.reply_to_message_id ?? null }, message.client_message_id!);
+    await retryTextMessage(message);
+  };
+
+  const sendPendingMedia = async () => {
+    const media = chatMedia.pending;
+    if (!media) return;
+    const message = buildOutbound({
+      body: chatMedia.caption.trim(),
+      kind: media.kind,
+      media_url: media.uri,
+      media_type: media.mimeType,
+      duration_ms: media.durationMs ?? null,
+      trim_start_ms: media.trimStartMs ?? 0,
+      trim_end_ms: media.trimEndMs ?? media.durationMs ?? null,
+      is_muted: media.isMuted,
+      overlay_text: media.overlayText ?? null,
+    });
+    if (!message) return;
+    showOutbound(message);
+    chatMedia.clearPending();
+    const result = await retryMediaMessage(message, media);
+    if (typeof result === "string") Alert.alert("No se pudo enviar", result);
   };
 
   const sendLocationMessage = async () => {
@@ -664,38 +571,25 @@ export default function ChatScreen() {
     }
     try {
       const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
-      const { data: nearby } = await supabase.rpc("find_pin_at_toast", {
-        p_lat: position.coords.latitude,
-        p_lng: position.coords.longitude,
-        p_radius_meters: 35,
-      });
-      const pin = Array.isArray(nearby) ? nearby[0] as { id?: number; name?: string } | undefined : undefined;
-      const locationPayload = {
-        name: pin?.name ?? "Ubicación actual",
-        address: "",
-        lat: position.coords.latitude,
-        lng: position.coords.longitude,
-        venue_id: pin?.id ?? null,
-      };
-      const clientMessageId = newClientMessageId();
-      const { data, error } = await supabase.from("direct_messages").insert({
-        sender_id: user.id,
-        recipient_id: otherId,
-        body: pin?.name ? `Estoy en ${pin.name}` : "Te comparto mi ubicación",
-        kind: "location",
-        location_payload: locationPayload,
-        client_message_id: clientMessageId,
-        reply_to_message_id: replyTarget?.id && !String(replyTarget.id).startsWith("local-") ? replyTarget.id : null,
-      }).select("id, sender_id, recipient_id, body, created_at, read_at, delivered_at, client_message_id, story_id, kind, location_payload, reply_to_message_id, edited_at, deleted_at, reactions").single();
+      const { latitude, longitude } = position.coords;
+      const { data: nearby } = await supabase.rpc("find_pin_at_toast", { p_lat: latitude, p_lng: longitude, p_radius_meters: 35 });
+      const pin = Array.isArray(nearby) ? (nearby[0] as { id?: number; name?: string } | undefined) : undefined;
+      const { data, error } = await supabase
+        .from("direct_messages")
+        .insert({
+          sender_id: user.id,
+          recipient_id: otherId,
+          body: pin?.name ? `Estoy en ${pin.name}` : "Te comparto mi ubicación",
+          kind: "location",
+          location_payload: { name: pin?.name ?? "Ubicación actual", address: "", lat: latitude, lng: longitude, venue_id: pin?.id ?? null },
+          client_message_id: newClientMessageId(),
+          reply_to_message_id: remoteReplyId(replyTarget?.id),
+        })
+        .select(CHAT_MESSAGE_COLUMNS)
+        .single();
       if (error) throw error;
-      if (data) {
-        setMessages((current) => {
-          const next = mergeCachedMessage(current, { ...(data as Message), pending: false });
-          if (otherId) setCachedConversation(otherId, next);
-          return next as Message[];
-        });
-        setReplyTarget(null);
-      }
+      applyRows([data as Message]);
+      setReplyTarget(null);
     } catch (error) {
       Alert.alert("No se pudo compartir la ubicación", friendlyChatError(error as { code?: string; message?: string }));
     }
@@ -727,679 +621,273 @@ export default function ChatScreen() {
     setVideoEditor(null);
   };
 
-  const editMessage = async (message: Message, body: string) => {
-    if (!user || !otherId || !body.trim()) return;
-    const policy = getChatMessageActionPolicy({
-      id: message.id,
-      senderId: message.sender_id,
-      currentUserId: user.id,
-      pending: Boolean(message.pending || message.mutationStatus === "failed"),
-      deleted: Boolean(message.deleted_at),
-      hasMedia: Boolean(message.media_path || message.audio_path || message.location_payload),
-    });
-    if (!policy.canEdit) {
-      Alert.alert("No se puede editar", "Solo puedes editar un mensaje propio ya enviado.");
-      return;
+  // ---------- Notas de voz ----------
+
+  const voiceHintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (voiceHintTimerRef.current) clearTimeout(voiceHintTimerRef.current);
+  }, []);
+
+  const voice = useVoiceRecorder({
+    onRecorded: (uri, durationMs) => {
+      const message = buildOutbound({ body: "Nota de voz", kind: "voice_note", audio_url: uri, duration_ms: Math.round(durationMs) });
+      if (!message) return;
+      showOutbound(message);
+      void retryVoiceMessage(message);
+    },
+    onTooShort: () => {
+      setVoiceHint(true);
+      if (voiceHintTimerRef.current) clearTimeout(voiceHintTimerRef.current);
+      voiceHintTimerRef.current = setTimeout(() => setVoiceHint(false), 2500);
+    },
+    onPermissionDenied: () => Alert.alert("Permiso de micrófono", "Activa el micrófono en los ajustes para grabar notas de voz."),
+    onError: () => Alert.alert("No se pudo grabar", "El micrófono no está disponible. Inténtalo de nuevo."),
+  });
+
+  const startVoice = () => {
+    try {
+      audioPlayer.pause();
+    } catch {
+      /* reproductor ya liberado */
     }
-    const previous = message;
+    setVoiceHint(false);
+    triggerHaptic(Haptics.ImpactFeedbackStyle.Medium);
+    voice.start();
+  };
+
+  const toggleVoicePlayback = async (message: Message) => {
+    const key = message.client_message_id ?? message.id;
+    try {
+      if (playingKey === key) {
+        if (audioPlayer.playing) {
+          audioPlayer.pause();
+          return;
+        }
+        if (audioPlayer.duration > 0 && audioPlayer.currentTime >= audioPlayer.duration - 0.1) await audioPlayer.seekTo(0);
+        audioPlayer.play();
+        return;
+      }
+      const uri = (message.audio_path ? await resolveCachedChatAudio(message.audio_path) : null) ?? message.audio_url;
+      if (!uri) {
+        Alert.alert("Audio no disponible", "Revisa tu conexión e inténtalo de nuevo.");
+        return;
+      }
+      setPlayingKey(key);
+      audioPlayer.replace(uri);
+      audioPlayer.play();
+    } catch {
+      /* SharedObject de expo-audio ya liberado o no listo */
+    }
+  };
+
+  // ---------- Acciones sobre mensajes ----------
+
+  const refreshInboxPreview = () => {
+    if (otherId && userId) syncInboxPreview(otherId, messagesRef.current, userId);
+  };
+
+  const editMessage = async (message: Message, body: string) => {
+    if (!user || !body.trim() || !policyFor(message, user.id).canEdit) return;
     const editedAt = new Date().toISOString();
-    const optimistic = { ...message, body: body.trim(), edited_at: editedAt };
-    setMessages((current) => { const next = current.map((item) => item.id === message.id ? optimistic : item); setCachedConversation(otherId, next); return next; });
+    patchMessage(message.id, { body: body.trim(), edited_at: editedAt });
     const { error } = await supabase
       .from("direct_messages")
       .update({ body: body.trim(), edited_at: editedAt })
       .eq("id", message.id)
       .eq("sender_id", user.id);
     if (error) {
-      setMessages((current) => { const next = current.map((item) => item.id === message.id ? previous : item); setCachedConversation(otherId, next); return next; });
+      patchMessage(message.id, { body: message.body, edited_at: message.edited_at ?? null });
       Alert.alert("No se pudo editar", friendlyChatError(error));
     }
+    refreshInboxPreview();
   };
 
-  const deleteMessage = async (message: Message) => {
-    if (!user || !otherId) return;
-    const policy = getChatMessageActionPolicy({
-      id: message.id,
-      senderId: message.sender_id,
-      currentUserId: user.id,
-      pending: Boolean(message.pending || message.mutationStatus === "failed"),
-      deleted: Boolean(message.deleted_at),
-      hasMedia: Boolean(message.media_path || message.audio_path || message.location_payload),
-    });
-    if (!policy.canDelete) {
-      Alert.alert("No se puede eliminar", "Solo puedes eliminar un mensaje propio ya enviado.");
-      return;
-    }
+  const deleteForEveryone = async (message: Message) => {
+    if (!user || !policyFor(message, user.id).canDelete) return;
     const deletedAt = new Date().toISOString();
-    const optimistic = { ...message, body: "", deleted_at: deletedAt };
-    setMessages((current) => { const next = current.map((item) => item.id === message.id ? optimistic : item); setCachedConversation(otherId, next); return next; });
-    const { error } = await supabase
+    patchMessage(message.id, { body: "", deleted_at: deletedAt, reactions: {} });
+    refreshInboxPreview();
+    const { data, error } = await supabase
       .from("direct_messages")
       .update({ body: "", deleted_at: deletedAt })
       .eq("id", message.id)
-      .eq("sender_id", user.id);
-    if (error) {
-      setMessages((current) => { const next = current.map((item) => item.id === message.id ? message : item); setCachedConversation(otherId, next); return next; });
-      Alert.alert("No se pudo eliminar", friendlyChatError(error));
+      .eq("sender_id", user.id)
+      .select("id");
+    if (error || !data?.length) {
+      patchMessage(message.id, { body: message.body, deleted_at: null, reactions: message.reactions });
+      refreshInboxPreview();
+      Alert.alert("No se pudo eliminar", error ? friendlyChatError(error) : "Inténtalo de nuevo.");
       return;
     }
-    if (message.media_path) await supabase.storage.from("chat-media").remove([message.media_path]);
-    if (message.audio_path) await supabase.storage.from("chat-audio").remove([message.audio_path]);
+    if (message.media_path) void supabase.storage.from("chat-media").remove([message.media_path]);
+    if (message.audio_path) void supabase.storage.from("chat-audio").remove([message.audio_path]);
+  };
+
+  const deleteForMe = async (message: Message) => {
+    if (!user || !policyFor(message, user.id).canDeleteForMe) return;
+    hiddenIdsRef.current.add(message.id);
+    commit((current) => current.filter((item) => item.id !== message.id));
+    refreshInboxPreview();
+    if (message.mutationStatus === "failed") {
+      if (message.client_message_id) await textMutationQueue?.rollback(message.client_message_id);
+      return;
+    }
+    const { error } = await supabase.rpc("hide_direct_messages", { p_message_ids: [message.id] });
+    if (error) {
+      hiddenIdsRef.current.delete(message.id);
+      applyRows([message]);
+      refreshInboxPreview();
+      Alert.alert("No se pudo eliminar", friendlyChatError(error));
+    }
   };
 
   const reactToMessage = async (message: Message, emoji: string) => {
-    if (!user || !otherId) return;
-    const policy = getChatMessageActionPolicy({
-      id: message.id,
-      senderId: message.sender_id,
-      currentUserId: user.id,
-      pending: Boolean(message.pending || message.mutationStatus === "failed"),
-      deleted: Boolean(message.deleted_at),
-      hasMedia: Boolean(message.media_path || message.audio_path || message.location_payload),
-    });
-    if (!policy.canReact) {
-      Alert.alert("No se puede reaccionar", "Espera a que el mensaje termine de enviarse.");
-      return;
-    }
-    const previousReactions = message.reactions ?? {};
-    const currentEmoji = previousReactions[user.id];
-    const previousCounts = countMessageReactions(previousReactions);
+    if (!user || !policyFor(message, user.id).canReact) return;
+    const previousReactions = messagesRef.current.find((item) => item.id === message.id)?.reactions ?? {};
     const nextReactions = { ...previousReactions };
-    if (currentEmoji === emoji && previousCounts[emoji] >= 1) delete nextReactions[user.id];
+    if (previousReactions[user.id] === emoji) delete nextReactions[user.id];
     else nextReactions[user.id] = emoji;
-    setMessages((current) => { const next = current.map((item) => item.id === message.id ? { ...item, reactions: nextReactions } : item); setCachedConversation(otherId, next); return next; });
+    patchMessage(message.id, { reactions: nextReactions });
+    triggerHaptic(Haptics.ImpactFeedbackStyle.Light);
     const { data, error } = await supabase.rpc("toggle_message_reaction", { p_message_id: message.id, p_emoji: emoji });
     if (error) {
-      setMessages((current) => { const next = current.map((item) => item.id === message.id ? { ...item, reactions: previousReactions } : item); setCachedConversation(otherId, next); return next; });
-      const raw = error.message ?? "";
-      const looksLikeReadError = /marcar como le[ií]do|mark.*read/i.test(raw);
-      Alert.alert("No se pudo reaccionar", looksLikeReadError ? "No se pudo guardar la reacción. Inténtalo de nuevo." : friendlyChatError(error));
+      patchMessage(message.id, { reactions: previousReactions });
+      Alert.alert("No se pudo reaccionar", friendlyChatError(error));
       return;
     }
-    if (data) setMessages((current) => { const next = mergeCachedMessage(current, data as Message); setCachedConversation(otherId, next); return next as Message[]; });
+    if (data) applyRows([data as Message]);
   };
 
   const openMessageActions = (message: Message) => {
-    const policy = user ? getChatMessageActionPolicy({
-      id: message.id,
-      senderId: message.sender_id,
-      currentUserId: user.id,
-      pending: Boolean(message.pending || message.mutationStatus === "failed"),
-      deleted: Boolean(message.deleted_at),
-      hasMedia: Boolean(message.media_path || message.audio_path || message.location_payload),
-    }) : null;
-    if (!policy?.canReply && !policy?.canReact && !policy?.canEdit && !policy?.canDelete) {
-      Alert.alert("Mensaje pendiente", "Espera a que el mensaje termine de enviarse antes de abrir sus acciones.");
-      return;
-    }
+    if (!user) return;
+    const policy = policyFor(message, user.id);
+    if (!policy.canReply && !policy.canDeleteForMe) return;
+    Keyboard.dismiss();
     triggerHaptic(Haptics.ImpactFeedbackStyle.Medium);
     setActionsMessage(message);
   };
 
-  useEffect(() => {
-    Animated.parallel([
-      Animated.timing(replyPreviewOpacity, { toValue: replyTarget ? 1 : 0, duration: replyTarget ? 180 : 120, useNativeDriver: true }),
-      Animated.spring(replyPreviewTranslateY, { toValue: replyTarget ? 0 : 8, useNativeDriver: true, speed: 22, bounciness: 5 }),
-    ]).start();
-  }, [replyPreviewOpacity, replyPreviewTranslateY, replyTarget]);
-
-  const playVoiceMessage = useCallback(async (message: Message) => {
-    try {
-      if (playingAudioPath === message.audio_path && audioPlayerStatus.playing) {
-        try {
-          audioPlayer.pause();
-        } catch {
-          /* SharedObject ya liberado */
-        }
-        return;
-      }
-      let uri = message.audio_url;
-      if (!uri && message.audio_path) {
-        uri = await resolveCachedChatAudio(message.audio_path);
-      }
-      if (!uri) {
-        Alert.alert("Audio no disponible", "No se pudo obtener el audio privado de este mensaje.");
-        return;
-      }
-      setPlayingAudioPath(message.audio_path ?? message.id);
-      audioPlayer.replace(uri);
-      try { audioPlayer.setPlaybackRate(voicePlaybackSpeed); } catch {}
-      audioPlayer.play();
-    } catch {
-      /* SharedObject de expo-audio ya liberado o no listo */
-    }
-  }, [audioPlayer, audioPlayerStatus.playing, playingAudioPath, voicePlaybackSpeed]);
-
-  const formatVoiceTimer = (ms: number) => {
-    const totalSec = Math.max(0, Math.floor(ms / 1000));
-    const mins = Math.floor(totalSec / 60);
-    const secs = totalSec % 60;
-    return `${mins}:${secs.toString().padStart(2, "0")}`;
-  };
-
-  const stopAndSendVoiceRecording = async () => {
-    if (!user || !otherId || voiceSending || isStoppingVoiceRef.current) return;
-    if (!recorderState.isRecording && !isRecordingRef.current && !voiceUiActiveRef.current && !voiceUiActive) {
-      holdCancelledEarlyRef.current = true;
-      return;
-    }
-    isStoppingVoiceRef.current = true;
-    const durationMs = voiceRecordStartedAtRef.current ? Math.max(0, Date.now() - voiceRecordStartedAtRef.current) : 0;
-    voiceRecordStartedAtRef.current = null;
-    voiceUiActiveRef.current = false;
-    isRecordingRef.current = false;
-    recorderPreparedRef.current = false;
-    setVoiceUiActive(false);
-    setVoiceLocked(false);
-    triggerHaptic(Haptics.ImpactFeedbackStyle.Light);
-
-    if (isStartingRecordingRef.current) {
-      holdCancelledEarlyRef.current = true;
-      await recorder.stop().catch(() => undefined);
-      isStoppingVoiceRef.current = false;
-      return;
-    }
-
-    setVoiceSending(true);
-    try {
-      try {
-        await recorder.stop();
-      } catch {
-        setVoiceSending(false);
-        isStoppingVoiceRef.current = false;
-        return;
-      }
-      if (durationMs < 350) {
-        setVoiceSending(false);
-        isStoppingVoiceRef.current = false;
-        void warmupRecorder();
-        return;
-      }
-      const uri = recorder.uri;
-      if (!uri) throw new Error("La grabación no produjo un archivo de audio.");
-      const clientMessageId = newClientMessageId();
-      const optimisticId = `opt_voice_${clientMessageId}`;
-      const optimisticMsg: Message = {
-        id: optimisticId,
-        sender_id: user.id,
-        recipient_id: otherId,
-        body: "Nota de voz",
-        created_at: new Date().toISOString(),
-        read_at: null,
-        client_message_id: clientMessageId,
-        kind: "voice_note",
-        audio_path: null,
-        audio_url: uri,
-        duration_ms: Math.max(350, Math.round(durationMs)),
-        pending: true,
-      };
-      setMessages((current) => [optimisticMsg, ...current]);
-
-      const audioPath = `${user.id}/${otherId}/${clientMessageId}.m4a`;
-      await uploadUriToStorage("chat-audio", audioPath, uri, "audio/mp4");
-      const signedUrl = await getCachedSignedUrl("chat-audio", audioPath, 60 * 60 * 24);
-      if (!signedUrl) throw new Error("No se pudo preparar el audio para enviarlo.");
-      const { data, error } = await supabase
-        .from("direct_messages")
-        .insert({
-          sender_id: user.id,
-          recipient_id: otherId,
-          body: "Nota de voz",
-          client_message_id: clientMessageId,
-          kind: "voice_note",
-          audio_path: audioPath,
-          duration_ms: Math.max(350, Math.round(durationMs)),
-        })
-        .select("id, sender_id, recipient_id, body, created_at, read_at, delivered_at, client_message_id, story_id, kind, audio_path, media_path, media_type, duration_ms, reply_to_message_id, edited_at, deleted_at, reactions, location_payload, trim_start_ms, trim_end_ms, is_muted, overlay_text")
-        .single();
-      if (error) throw error;
-      if (data) {
-        setMessages((current) => {
-          const withoutOptimistic = current.filter((m) => m.id !== optimisticId);
-          const next = mergeCachedMessage(withoutOptimistic, { ...(data as Message), audio_url: signedUrl, pending: false });
-          setCachedConversation(otherId, next);
-          return next as Message[];
-        });
-      }
-      void warmupRecorder();
-    } catch (error) {
-      setMessages((current) => current.filter((m) => !m.id.startsWith("opt_voice_")));
-      Alert.alert("No se pudo enviar el audio", friendlyChatError(error as { code?: string; message?: string }));
-    } finally {
-      setVoiceSending(false);
-      isStoppingVoiceRef.current = false;
-    }
-  };
-
-  stopAndSendVoiceRecordingRef.current = stopAndSendVoiceRecording;
-
-  const startVoiceRecording = async () => {
-    if (!user || !otherId || voiceSending || isStartingRecordingRef.current || isStoppingVoiceRef.current) return;
-    if (recorderState.isRecording || isRecordingRef.current || voiceUiActiveRef.current) return;
-
-    holdCancelledEarlyRef.current = false;
-    voiceUiActiveRef.current = true;
-    triggerHaptic(Haptics.ImpactFeedbackStyle.Medium);
-
-    if (!micPermissionGrantedRef.current) {
-      const permission = await requestRecordingPermissionsAsync();
-      micPermissionGrantedRef.current = Boolean(permission.granted);
-      if (!permission.granted) {
-        voiceUiActiveRef.current = false;
-        setVoiceUiActive(false);
-        Alert.alert("Permiso de micrófono", "Activa el micrófono en los ajustes para grabar notas de voz.");
-        return;
-      }
-    }
-
-    if (holdCancelledEarlyRef.current || !voiceUiActiveRef.current) {
-      voiceUiActiveRef.current = false;
-      setVoiceUiActive(false);
-      return;
-    }
-
-    isStartingRecordingRef.current = true;
-    try {
-      if (!recorderPreparedRef.current) {
-        await recorder.stop().catch(() => undefined);
-        await recorder.prepareToRecordAsync();
-      }
-      recorderPreparedRef.current = false;
-      if (holdCancelledEarlyRef.current || !voiceUiActiveRef.current) {
-        await recorder.stop().catch(() => undefined);
-        voiceUiActiveRef.current = false;
-        setVoiceUiActive(false);
-        return;
-      }
-      recorder.record();
-      voiceRecordStartedAtRef.current = Date.now();
-      isRecordingRef.current = true;
-      setVoiceLocked(false);
-      setVoiceUiActive(true);
-    } catch {
-      isRecordingRef.current = false;
-      voiceUiActiveRef.current = false;
-      recorderPreparedRef.current = false;
-      setVoiceUiActive(false);
-      Alert.alert("No se pudo grabar", "El micrófono no está disponible. Inténtalo de nuevo.");
-    } finally {
-      isStartingRecordingRef.current = false;
-    }
-  };
-
-  useEffect(() => {
-    if (
-      recorderState.isRecording &&
-      voiceRecordStartedAtRef.current &&
-      Date.now() - voiceRecordStartedAtRef.current >= MAX_VOICE_DURATION_MS &&
-      !voiceSending &&
-      !isStoppingVoiceRef.current
-    ) {
-      void stopAndSendVoiceRecordingRef.current();
-    }
-  }, [recorderState.isRecording, recorderState.durationMillis, voiceSending]);
-
-  useEffect(() => {
-    return () => {
-      // No llamar a SharedObjects de expo-audio si el runtime nativo ya los liberó
-      // al desmontar la pantalla (crash: "Cannot use shared object that was already released").
-      if (isRecordingRef.current) {
-        try {
-          void recorder.stop().catch(() => undefined);
-        } catch {
-          /* already released */
-        }
-        isRecordingRef.current = false;
-      }
-      voiceRecordStartedAtRef.current = null;
-      voiceUiActiveRef.current = false;
-      recorderPreparedRef.current = false;
-      isStoppingVoiceRef.current = false;
-      try {
-        audioPlayer.pause();
-      } catch {
-        /* already released */
-      }
-    };
-  }, [recorder, audioPlayer]);
-
-  const sendPendingMedia = async () => {
-    if (!user || !otherId || !chatMedia.pending) return;
-    const pendingMedia = chatMedia.pending;
-    const clientMessageId = newClientMessageId();
-    const optimistic: Message = {
-      id: `local-${clientMessageId}`,
-      sender_id: user.id,
-      recipient_id: otherId,
-      body: chatMedia.caption.trim(),
-      created_at: new Date().toISOString(),
-      read_at: null,
-      client_message_id: clientMessageId,
-      kind: pendingMedia.kind,
-      media_url: pendingMedia.uri,
-      duration_ms: pendingMedia.durationMs ?? null,
-      trim_start_ms: pendingMedia.trimStartMs ?? 0,
-      trim_end_ms: pendingMedia.trimEndMs ?? pendingMedia.durationMs ?? null,
-      is_muted: pendingMedia.isMuted,
-      overlay_text: pendingMedia.overlayText ?? null,
-      pending: true,
-    };
-    setMessages((current) => { const next = [optimistic, ...current]; setCachedConversation(otherId, next); return next; });
-    chatMedia.clearPending();
-    try {
-      const fields = await chatMedia.uploadAndBuildFields(user.id, otherId, clientMessageId);
-      if (!fields) throw new Error("No se pudo preparar el archivo multimedia.");
-      const { data, error } = await supabase
-        .from("direct_messages")
-        .insert({
-          sender_id: user.id, recipient_id: otherId, body: fields.body || "", kind: fields.kind,
-          media_path: fields.media_path, media_type: fields.media_type, duration_ms: fields.duration_ms,
-          trim_start_ms: fields.trim_start_ms, trim_end_ms: fields.trim_end_ms, is_muted: fields.is_muted,
-          overlay_text: fields.overlay_text, client_message_id: clientMessageId,
-          reply_to_message_id: replyTarget?.id && !String(replyTarget.id).startsWith("local-") ? replyTarget.id : null,
-        })
-        .select("id, sender_id, recipient_id, body, created_at, read_at, delivered_at, client_message_id, story_id, kind, audio_path, media_path, media_type, duration_ms, reply_to_message_id, edited_at, deleted_at, reactions, location_payload, trim_start_ms, trim_end_ms, is_muted, overlay_text")
-        .single();
-      if (error) throw error;
-      if (data) {
-        const hydrated = await withSignedMediaUrl(data as Message);
-        setMessages((current) => { const next = mergeCachedMessage(current, hydrated); setCachedConversation(otherId, next); return next as Message[]; });
-      }
-      setReplyTarget(null);
-    } catch (error) {
-      setMessages((current) => {
-        const next = current.map((item) =>
-          item.client_message_id === clientMessageId
-            ? { ...item, pending: false, mutationStatus: "failed" as const }
-            : item,
-        );
-        setCachedConversation(otherId, next);
-        return next;
-      });
-      Alert.alert("No se pudo enviar", friendlyChatError(error as { code?: string; message?: string }));
-    }
-  };
-
-  const retryMediaMessage = async (message: Message) => {
-    if (!user || !otherId || !message.client_message_id || message.sender_id !== user.id) return;
-    const localUri = message.media_url || message.audio_url;
-    if (!localUri || (!localUri.startsWith("file:") && !localUri.startsWith("/"))) return;
-    const clientMessageId = message.client_message_id;
-    setMessages((current) => {
-      const next = current.map((item) =>
-        item.client_message_id === clientMessageId ? { ...item, pending: true, mutationStatus: undefined } : item,
-      );
-      setCachedConversation(otherId, next);
-      return next;
-    });
-    try {
-      chatMedia.setPendingMedia({
-        uri: localUri,
-        kind: message.kind === "video" || message.media_type === "video" ? "video" : "image",
-        mimeType: message.media_type || (message.kind === "video" ? "video/mp4" : "image/jpeg"),
-        durationMs: message.duration_ms ?? undefined,
-        trimStartMs: message.trim_start_ms ?? undefined,
-        trimEndMs: message.trim_end_ms ?? undefined,
-        isMuted: message.is_muted ?? undefined,
-        overlayText: message.overlay_text ?? undefined,
-      });
-      const fields = await chatMedia.uploadAndBuildFields(user.id, otherId, clientMessageId);
-      chatMedia.clearPending();
-      if (!fields) throw new Error("No se pudo preparar el archivo multimedia.");
-      const { data, error } = await supabase
-        .from("direct_messages")
-        .insert({
-          sender_id: user.id,
-          recipient_id: otherId,
-          body: message.body || fields.body || "",
-          kind: fields.kind,
-          media_path: fields.media_path,
-          media_type: fields.media_type,
-          duration_ms: fields.duration_ms,
-          trim_start_ms: fields.trim_start_ms,
-          trim_end_ms: fields.trim_end_ms,
-          is_muted: fields.is_muted,
-          overlay_text: fields.overlay_text,
-          client_message_id: clientMessageId,
-          reply_to_message_id:
-            message.reply_to_message_id && !String(message.reply_to_message_id).startsWith("local-")
-              ? message.reply_to_message_id
-              : null,
-        })
-        .select(
-          "id, sender_id, recipient_id, body, created_at, read_at, delivered_at, client_message_id, story_id, kind, audio_path, media_path, media_type, duration_ms, reply_to_message_id, edited_at, deleted_at, reactions, location_payload, trim_start_ms, trim_end_ms, is_muted, overlay_text",
-        )
-        .single();
-      if (error) {
-        if (error.code === "23505") {
-          void loadMessagesRef.current();
-          return;
-        }
-        throw error;
-      }
-      if (data) {
-        const hydrated = await withSignedMediaUrl({ ...(data as Message), media_url: message.media_url });
-        setMessages((current) => {
-          const next = mergeCachedMessage(current, { ...hydrated, pending: false, mutationStatus: undefined });
-          setCachedConversation(otherId, next);
-          return next as Message[];
-        });
-      }
-    } catch (error) {
-      chatMedia.clearPending();
-      setMessages((current) => {
-        const next = current.map((item) =>
-          item.client_message_id === clientMessageId ? { ...item, pending: false, mutationStatus: "failed" as const } : item,
-        );
-        setCachedConversation(otherId, next);
-        return next;
-      });
-      console.warn("retryMediaMessage failed:", error);
-    }
-  };
-  retryMediaMessageRef.current = retryMediaMessage;
-
-  const retryTextMessage = async (message: Message) => {
-    if (!user || !otherId || !message.client_message_id || !textMutationQueue || message.sender_id !== user.id) return;
-    const clientMessageId = message.client_message_id;
-    await textMutationQueue.retry(clientMessageId);
-    setMessages((current) => {
-      const next = current.map((item) => item.client_message_id === clientMessageId ? { ...item, pending: true, mutationStatus: undefined } : item);
-      setCachedConversation(otherId, next);
-      return next;
-    });
-    const { data, error } = await supabase
-      .from("direct_messages")
-      .insert({
-        sender_id: user.id,
-        recipient_id: otherId,
-        body: message.body,
-        client_message_id: clientMessageId,
-        reply_to_message_id: message.reply_to_message_id && !String(message.reply_to_message_id).startsWith("local-") ? message.reply_to_message_id : null,
-      })
-      .select("id, sender_id, recipient_id, body, created_at, read_at, delivered_at, client_message_id, story_id, kind, audio_path, media_path, media_type, duration_ms, reply_to_message_id, edited_at, deleted_at, reactions, location_payload, trim_start_ms, trim_end_ms, is_muted, overlay_text")
-      .single();
-    if (error) {
-      await textMutationQueue.markFailed(clientMessageId, friendlyChatError(error));
-      setMessages((current) => {
-        const next = current.map((item) => item.client_message_id === clientMessageId ? { ...item, pending: false, mutationStatus: "failed" as const } : item);
-        setCachedConversation(otherId, next);
-        return next;
-      });
-      return;
-    }
-    await textMutationQueue.rollback(clientMessageId);
-    if (data) {
-      setMessages((current) => {
-        const next = mergeCachedMessage(current, { ...(data as Message), pending: false, mutationStatus: undefined }) as Message[];
-        setCachedConversation(otherId, next);
-        return next;
-      });
-    }
-  };
-  retryTextMessageRef.current = retryTextMessage;
-
-  const sendMessage = async () => {
-    const body = draft.trim();
-    if (!user || !otherId || !body) return;
-    const clientMessageId = newClientMessageId();
-    const replyingTo = replyTarget;
-    const optimistic: Message = {
-      id: `local-${clientMessageId}`,
-      sender_id: user.id,
-      recipient_id: otherId,
-      body,
-      created_at: new Date().toISOString(),
-      read_at: null,
-      delivered_at: null,
-      client_message_id: clientMessageId,
-      pending: true,
-      reply_to_message_id: replyingTo?.id ?? null,
-      reply_to_body: replyingTo?.body ?? null,
-      reply_to_sender_id: replyingTo?.sender_id ?? null,
-    };
-    setDraftState("");
-    clearDraft(otherId);
-    setReplyTarget(null);
-    setMessages((current) => {
-      const next = [optimistic, ...current];
-      setCachedConversation(otherId, next);
-      return next;
-    });
-    await textMutationQueue?.register("send_text", { body, replyToMessageId: replyingTo?.id ?? null }, clientMessageId);
-    const { data, error } = await supabase
-      .from("direct_messages")
-      .insert({
-        sender_id: user.id,
-        recipient_id: otherId,
-        body,
-        client_message_id: clientMessageId,
-        reply_to_message_id: replyingTo && !String(replyingTo.id).startsWith("local-") ? replyingTo.id : null,
-      })
-      .select("id, sender_id, recipient_id, body, created_at, read_at, delivered_at, client_message_id, story_id, kind, audio_path, media_path, media_type, duration_ms, reply_to_message_id, edited_at, deleted_at, reactions, location_payload, trim_start_ms, trim_end_ms, is_muted, overlay_text")
-      .single();
-    if (error) {
-      if (error.code === "23505") {
-        await textMutationQueue?.rollback(clientMessageId);
-        void loadMessages();
-        return;
-      }
-      await textMutationQueue?.markFailed(clientMessageId, friendlyChatError(error));
-      setMessages((current) => {
-        const next = current.map((item) => item.client_message_id === clientMessageId ? { ...item, pending: false, mutationStatus: "failed" as const } : item);
-        setCachedConversation(otherId, next);
-        return next;
-      });
-      return;
-    }
-    await textMutationQueue?.rollback(clientMessageId);
-    if (data) {
-      setMessages((current) => {
-        const next = mergeCachedMessage(current, { ...(data as Message), pending: false, mutationStatus: undefined, reply_to_body: replyingTo?.body ?? null });
-        setCachedConversation(otherId, next);
-        return next as Message[];
-      });
-    }
-  };
-
-
-  const renderMessageBody = useCallback((item: Message, mine: boolean) => {
+  const renderMessageBody = (item: Message, mine: boolean): ReactNode => {
+    const textColor = mine ? colors.background : colors.foreground;
     if (item.deleted_at) {
-      return <Text style={{ color: colors.muted, fontStyle: "italic" }}>Mensaje eliminado</Text>;
-    }
-    if (item.kind === "image" || item.kind === "video") {
       return (
-        <Pressable
-          onPress={() => item.media_url && setViewer({ uri: item.media_url, kind: item.kind === "video" ? "video" : "image" })}
-          accessibilityRole="button"
-          accessibilityLabel={item.kind === "video" ? "Abrir vídeo" : "Abrir imagen"}
-        >
-          {item.media_url ? (
-            <View>
-              <Image source={{ uri: item.media_url }} style={{ width: 220, height: 220, borderRadius: 12 }} contentFit="cover" />
-              {item.kind === "video" ? (
-                <View style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0, alignItems: "center", justifyContent: "center" }}>
-                  <View style={{ width: 44, height: 44, borderRadius: 22, backgroundColor: "#00000088", alignItems: "center", justifyContent: "center" }}>
-                    <MaterialIcons name="play-arrow" size={28} color="#FFFFFF" />
-                  </View>
-                </View>
-              ) : null}
-            </View>
-          ) : (
-            <Text style={{ color: mine ? colors.background : colors.muted }}>Media no disponible</Text>
-          )}
-          {item.body ? <Text selectable style={{ color: mine ? colors.background : colors.foreground, marginTop: 6 }}>{item.body}</Text> : null}
-        </Pressable>
-      );
-    }
-    if (item.kind === "audio" || item.audio_path || item.audio_url) {
-      const voiceKey = item.audio_path ?? item.id;
-      const isThisAudio = playingAudioPath === voiceKey;
-      const isThisPlaying = isThisAudio && Boolean(audioPlayerStatus.playing);
-      const totalSec = isThisAudio && Number(audioPlayerStatus.duration ?? 0) > 0
-        ? Number(audioPlayerStatus.duration)
-        : Math.max(1, (item.duration_ms ?? 1000) / 1000);
-      const currentSec = isThisAudio ? Math.max(0, Number(audioPlayerStatus.currentTime ?? 0)) : 0;
-      const progress = totalSec > 0 ? Math.max(0, Math.min(1, currentSec / totalSec)) : 0;
-      const fg = mine ? colors.background : colors.foreground;
-      return (
-        <View style={{ minHeight: 44, minWidth: 200, flexDirection: "row", alignItems: "center", gap: 8 }}>
-          <Pressable
-            onPress={() => void playVoiceMessage(item)}
-            accessibilityRole="button"
-            accessibilityLabel={isThisPlaying ? "Pausar nota de voz" : "Reproducir nota de voz"}
-            style={{ width: 34, height: 34, borderRadius: 17, backgroundColor: mine ? `${colors.background}24` : `${colors.primary}20`, alignItems: "center", justifyContent: "center" }}
-          >
-            <MaterialIcons name={isThisPlaying ? "pause" : "play-arrow"} size={22} color={fg} />
-          </Pressable>
-          <View style={{ flex: 1, height: 4, borderRadius: 2, backgroundColor: mine ? `${colors.background}38` : `${colors.primary}28` }}>
-            <View style={{ width: `${Math.max(progress * 100, isThisPlaying ? 4 : 0)}%`, height: 4, borderRadius: 2, backgroundColor: mine ? colors.background : colors.primary }} />
-          </View>
-          <Text style={{ color: mine ? `${colors.background}CC` : colors.muted, fontSize: 11 }}>
-            {`${Math.floor(currentSec / 60)}:${String(Math.floor(currentSec % 60)).padStart(2, "0")}`}
-          </Text>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+          <MaterialIcons name="block" size={15} color={mine ? `${colors.background}CC` : colors.muted} />
+          <Text style={{ color: mine ? `${colors.background}CC` : colors.muted, fontStyle: "italic" }}>{mine ? "Eliminaste este mensaje" : "Mensaje eliminado"}</Text>
         </View>
       );
     }
-    if (item.location_payload) {
-      const name = typeof item.location_payload === "object" && item.location_payload && "name" in (item.location_payload as object)
-        ? String((item.location_payload as { name?: string }).name || "Ubicación")
-        : "Ubicación compartida";
-      return <Text style={{ color: mine ? colors.background : colors.foreground }}>{name}</Text>;
-    }
-    return (
-      <Text selectable style={{ color: mine ? colors.background : colors.foreground, flexShrink: 1, maxWidth: "100%" }}>
-        {item.body}
-      </Text>
-    );
-  }, [audioPlayerStatus.currentTime, audioPlayerStatus.duration, audioPlayerStatus.playing, colors.background, colors.foreground, colors.muted, colors.primary, playVoiceMessage, playingAudioPath]);
-
-
-
-  handlersRef.current = {
-    onReply: (row) => setReplyTarget(toMessage(row)),
-    onLongPress: (row) => openMessageActions(toMessage(row)),
-    onRetry: (row) => {
-      const msg = toMessage(row);
-      const looksMedia = Boolean(
-        msg.media_url?.startsWith("file:") ||
-          msg.media_url?.startsWith("/") ||
-          msg.kind === "image" ||
-          msg.kind === "video",
+    const onLongPress = () => openMessageActions(item);
+    if (item.kind === "image" || item.kind === "video") {
+      const kind = item.kind;
+      return (
+        <ChatVisualBody
+          item={item}
+          mine={mine}
+          colors={colors}
+          onLongPress={onLongPress}
+          onOpen={(uri) => setViewer({ uri, kind, trimStartMs: item.trim_start_ms, trimEndMs: item.trim_end_ms, muted: Boolean(item.is_muted), overlayText: item.overlay_text })}
+        />
       );
-      if (looksMedia) void retryMediaMessage(msg);
-      else void retryTextMessage(msg);
-    },
-    renderBody: (row, isMine) => renderMessageBody(toMessage(row), isMine),
+    }
+    if (item.kind === "voice_note" || item.audio_path || item.audio_url) {
+      return (
+        <ChatVoiceBody
+          item={item}
+          mine={mine}
+          colors={colors}
+          active={playingKey === (item.client_message_id ?? item.id)}
+          player={audioPlayer}
+          onToggle={() => void toggleVoicePlayback(item)}
+          onLongPress={onLongPress}
+        />
+      );
+    }
+    if (item.location_payload) {
+      const { lat, lng, name } = item.location_payload;
+      return (
+        <Pressable
+          onPress={() => {
+            if (lat != null && lng != null) void Linking.openURL(`https://www.google.com/maps/search/?api=1&query=${lat},${lng}`).catch(() => undefined);
+          }}
+          onLongPress={onLongPress}
+          delayLongPress={280}
+          accessibilityRole="button"
+          accessibilityLabel={`Abrir ubicación ${name || ""}`}
+          style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 40 }}
+        >
+          <MaterialIcons name="location-on" size={24} color={mine ? colors.background : colors.primary} />
+          <Text style={{ color: textColor, flexShrink: 1, fontSize: 15 }}>{name || "Ubicación compartida"}</Text>
+        </Pressable>
+      );
+    }
+    // Sin `selectable`: en Android se quedaba con la pulsación larga y el menú no se abría. Copiar está en el menú.
+    return <Text style={{ color: textColor, flexShrink: 1, fontSize: 15, lineHeight: 21 }}>{item.body}</Text>;
   };
 
+  const handlers = {
+    onReply: (row: ChatRowMessage) => {
+      if (user && policyFor(toChatMessage(row), user.id).canReply) setReplyTarget(toChatMessage(row));
+    },
+    onLongPress: (row: ChatRowMessage) => openMessageActions(toChatMessage(row)),
+    onRetry: (row: ChatRowMessage) => void retryMessage(toChatMessage(row)),
+    onToggleReaction: (row: ChatRowMessage, emoji: string) => void reactToMessage(toChatMessage(row), emoji),
+    renderBody: (row: ChatRowMessage, isMine: boolean) => renderMessageBody(toChatMessage(row), isMine),
+  };
+  // Referencias estables: una fila solo se repinta si cambia su mensaje.
+  const handlersRef = useRef(handlers);
+  handlersRef.current = handlers;
+  loadMessagesRef.current = loadMessages;
+  flushOutboundRef.current = flushOutbound;
+  const stableOnReply = useCallback((row: ChatRowMessage) => handlersRef.current.onReply(row), []);
+  const stableOnLongPress = useCallback((row: ChatRowMessage) => handlersRef.current.onLongPress(row), []);
+  const stableOnRetry = useCallback((row: ChatRowMessage) => handlersRef.current.onRetry(row), []);
+  const stableOnToggleReaction = useCallback((row: ChatRowMessage, emoji: string) => handlersRef.current.onToggleReaction(row, emoji), []);
+  const stableRenderBody = useCallback((row: ChatRowMessage, isMine: boolean) => handlersRef.current.renderBody(row, isMine), []);
+
+  const onOnline = useCallback(() => {
+    void loadMessagesRef.current().then(() => flushOutboundRef.current());
+  }, []);
+  const { isOffline } = useChatNetworkFlush({ enabled: Boolean(userId && otherId), onOnline });
+
+  const rowColors = useMemo(
+    () => ({ primary: colors.primary, background: colors.background, surface: colors.surface, muted: colors.muted, error: colors.error }),
+    [colors.primary, colors.background, colors.surface, colors.muted, colors.error],
+  );
+
+  const renderItem = useCallback(
+    ({ item, index }: { item: Message; index: number }) => (
+      <ChatMessageRow
+        item={item}
+        previous={messages[index + 1]}
+        mine={item.sender_id === userId}
+        myUserId={userId}
+        otherName={otherName}
+        colors={rowColors}
+        onReply={stableOnReply}
+        onLongPress={stableOnLongPress}
+        onRetry={stableOnRetry}
+        onToggleReaction={stableOnToggleReaction}
+        renderBody={stableRenderBody}
+        Swipeable={SwipeableMessageBubble}
+        voiceActive={playingKey === (item.client_message_id ?? item.id)}
+        unreadSeparatorLabel={
+          unreadAnchor?.id === item.id ? (unreadAnchor.count === 1 ? "1 mensaje sin leer" : `${unreadAnchor.count} mensajes sin leer`) : null
+        }
+      />
+    ),
+    [messages, otherName, playingKey, rowColors, stableOnLongPress, stableOnReply, stableOnRetry, stableOnToggleReaction, stableRenderBody, unreadAnchor, userId],
+  );
+
+  const hasText = Boolean(draft.trim());
+  const actionsPolicy = actionsMessage && userId ? policyFor(actionsMessage, userId) : null;
 
   return (
-    <ScreenContainer className="p-5">
+    <ScreenContainer className="px-3 pt-2">
       <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : undefined} keyboardVerticalOffset={Platform.OS === "ios" ? 8 : 0}>
-        <View className="mb-4 flex-row items-center gap-3">
-          <Pressable onPress={() => router.back()} accessibilityRole="button" accessibilityLabel="Volver">
-            <Text className="text-2xl" style={{ color: colors.primary }}>‹</Text>
+        <View className="mb-2 flex-row items-center gap-1">
+          <Pressable onPress={() => router.back()} hitSlop={8} accessibilityRole="button" accessibilityLabel="Volver" style={{ width: 40, height: 44, alignItems: "center", justifyContent: "center" }}>
+            <MaterialIcons name="arrow-back" size={24} color={colors.primary} />
           </Pressable>
           <View className="min-w-0 flex-1 flex-row items-center gap-2">
             <View style={{ width: 36, height: 36, borderRadius: 18, backgroundColor: colors.border, alignItems: "center", justifyContent: "center", overflow: "hidden" }}>
@@ -1411,14 +899,16 @@ export default function ChatScreen() {
             </View>
             <View className="min-w-0 flex-1">
               <Text className="text-lg font-semibold text-foreground" numberOfLines={1}>{otherName}</Text>
-              <Text className="text-xs" style={{ color: isOtherTyping ? colors.primary : colors.muted }}>
-                {isOtherTyping ? "escribiendo…" : isOtherOnline ? "En línea" : ""}
-              </Text>
+              {isOtherTyping || isOtherOnline ? (
+                <Text className="text-xs" style={{ color: isOtherTyping ? colors.primary : colors.muted }}>
+                  {isOtherTyping ? "escribiendo…" : "En línea"}
+                </Text>
+              ) : null}
             </View>
           </View>
         </View>
 
-        <ChatOfflineBanner visible={isOffline} color={colors.muted} background={`${colors.surface}`} border={colors.border} />
+        <ChatOfflineBanner visible={isOffline} color={colors.muted} background={colors.surface} border={colors.border} />
 
         {loading && messages.length === 0 ? (
           <View className="flex-1 items-center justify-center" style={{ backgroundColor: colors.background }}>
@@ -1438,66 +928,46 @@ export default function ChatScreen() {
               ref={listRef}
               data={messages}
               inverted
+              renderItem={renderItem}
+              // El id local y el definitivo comparten clave: al confirmarse, la burbuja no parpadea.
+              keyExtractor={(item) => item.client_message_id ?? item.id}
               onEndReached={loadOlderMessages}
-              onEndReachedThreshold={0.2}
+              onEndReachedThreshold={0.6}
               onScroll={(event) => {
                 const away = event.nativeEvent.contentOffset.y > 180;
                 showScrollToBottomRef.current = away;
                 setShowScrollToBottom(away);
                 if (!away && pendingNewBelow > 0) setPendingNewBelow(0);
               }}
-              scrollEventThrottle={16}
+              scrollEventThrottle={32}
               onScrollToIndexFailed={onScrollToIndexFailed}
               removeClippedSubviews={false}
-              keyExtractor={(item) => item.id}
+              initialNumToRender={16}
+              maxToRenderPerBatch={12}
+              windowSize={11}
               keyboardShouldPersistTaps="handled"
               contentContainerStyle={{ paddingHorizontal: 2, paddingTop: 12, flexGrow: 1 }}
               ListFooterComponent={loadingOlder ? <ActivityIndicator color={colors.primary} style={{ paddingVertical: 12 }} /> : null}
-              ListEmptyComponent={<View className="flex-1 items-center justify-center py-16"><Text className="text-sm text-muted">Escribe el primer mensaje</Text></View>}
-              renderItem={({ item, index }) => {
-                const mine = item.sender_id === user?.id;
-                const previous = messages[index + 1] as Message | undefined;
-                return (
-                  <ChatMessageRow
-                    item={item}
-                    previous={previous}
-                    mine={mine}
-                    colors={rowColors}
-                    onReply={stableOnReply}
-                    onLongPress={stableOnLongPress}
-                    onRetry={stableOnRetry}
-                    renderBody={stableRenderBody}
-                    Swipeable={SwipeableMessageBubble}
-                    unreadSeparatorLabel={
-                      index === unreadMeta.index && unreadMeta.count > 0
-                        ? unreadMeta.count === 1
-                          ? "1 mensaje sin leer"
-                          : `${unreadMeta.count} mensajes sin leer`
-                        : null
-                    }
-                    playbackHint={
-                      (item.audio_path ?? item.id) === playingAudioPath
-                        ? Number(audioPlayerStatus.currentTime ?? 0)
-                        : 0
-                    }
-                  />
-                );
-              }}
+              ListEmptyComponent={
+                <View className="flex-1 items-center justify-center py-16">
+                  <Text className="text-sm text-muted">Escribe el primer mensaje</Text>
+                </View>
+              }
             />
           </>
         )}
 
-        <View style={{ paddingBottom: Math.max(keyboardHeight > 0 ? 8 : insets.bottom, 8) + (keyboardHeight > 0 ? keyboardHeight : 0), paddingTop: 8 }}>
+        <View style={{ paddingBottom: Math.max(keyboardHeight > 0 ? 8 : insets.bottom, 8) + (Platform.OS === "android" ? keyboardHeight : 0), paddingTop: 8 }}>
           {replyTarget ? (
-            <Animated.View style={{ opacity: replyPreviewOpacity, transform: [{ translateY: replyPreviewTranslateY }] }} className="mb-2 flex-row items-center gap-2 rounded-xl border px-3 py-2" >
+            <View className="mb-2 flex-row items-center gap-2 rounded-2xl px-3 py-1" style={{ backgroundColor: colors.surface }}>
               <View style={{ flex: 1, borderLeftWidth: 3, borderLeftColor: colors.primary, paddingLeft: 8 }}>
-                <Text style={{ color: colors.primary, fontSize: 11, fontWeight: "800" }}>Respondiendo</Text>
-                <Text numberOfLines={1} style={{ color: colors.muted, fontSize: 12 }}>{replyTarget.body}</Text>
+                <Text style={{ color: colors.primary, fontSize: 12, fontWeight: "800" }}>{replyTarget.sender_id === userId ? "Tú" : otherName}</Text>
+                <Text numberOfLines={1} style={{ color: colors.muted, fontSize: 13 }}>{messagePreviewText(replyTarget)}</Text>
               </View>
               <Pressable onPress={() => setReplyTarget(null)} accessibilityRole="button" accessibilityLabel="Cancelar cita" style={{ minHeight: 44, minWidth: 44, alignItems: "center", justifyContent: "center" }}>
                 <MaterialIcons name="close" size={18} color={colors.muted} />
               </Pressable>
-            </Animated.View>
+            </View>
           ) : null}
           {showScrollToBottom ? (
             <Pressable
@@ -1519,31 +989,18 @@ export default function ChatScreen() {
               ) : null}
             </Pressable>
           ) : null}
-          {(recorderState.isRecording || voiceUiActive) ? (
-            <View className="mb-2 flex-row items-center gap-2.5 rounded-2xl px-3 py-2" style={{ backgroundColor: colors.surface }}>
-              <View style={{ width: 9, height: 9, borderRadius: 5, backgroundColor: colors.error }} />
-              <Text className="text-xs font-extrabold" style={{ color: colors.foreground, fontVariant: ["tabular-nums"] }}>
-                {formatVoiceTimer(recorderState.durationMillis)}
-              </Text>
-              <Text className="flex-1 text-xs font-semibold" style={{ color: recorderState.durationMillis >= MAX_VOICE_DURATION_MS - 30000 ? colors.primary : colors.muted }} numberOfLines={1}>
-                {recorderState.durationMillis >= MAX_VOICE_DURATION_MS - 30000
-                  ? `Quedan ${Math.max(1, Math.ceil((MAX_VOICE_DURATION_MS - recorderState.durationMillis) / 1000))}s…`
-                  : voiceLocked
-                    ? "Manos libres activo · envía o descarta"
-                    : "← Desliza para cancelar · ↑ para bloquear"}
-              </Text>
-              <Pressable onPress={() => { triggerHaptic(Haptics.ImpactFeedbackStyle.Light); void cancelVoiceRecording(); }} accessibilityRole="button" accessibilityLabel="Cancelar nota de voz" style={{ minHeight: 34, paddingHorizontal: 10, justifyContent: "center" }}>
-                <Text style={{ color: colors.error, fontWeight: "800", fontSize: 12 }}>Eliminar</Text>
-              </Pressable>
+          {voiceHint ? (
+            <View accessibilityLiveRegion="polite" className="mb-2 self-end rounded-full px-4 py-2" style={{ backgroundColor: colors.surface }}>
+              <Text style={{ color: colors.foreground, fontSize: 13 }}>Mantén pulsado para grabar; sube para no sostener</Text>
             </View>
           ) : null}
           {chatMedia.pending ? (
             <Modal visible animationType="slide" onRequestClose={chatMedia.clearPending}>
               <View style={{ flex: 1, backgroundColor: "#0A0A0A", paddingTop: insets.top + 8, paddingBottom: Math.max(insets.bottom, 8) + (keyboardHeight > 0 ? keyboardHeight : 0) }}>
                 <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 14, paddingVertical: 8 }}>
-                  <Pressable onPress={chatMedia.clearPending} disabled={chatMedia.uploading} style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center" }}><MaterialIcons name="close" size={28} color="#FFFFFF" /></Pressable>
+                  <Pressable onPress={chatMedia.clearPending} style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center" }}><MaterialIcons name="close" size={28} color="#FFFFFF" /></Pressable>
                   <Text style={{ color: "#FFFFFF", fontWeight: "700", fontSize: 15 }}>{chatMedia.pending.kind === "video" ? "Enviar vídeo" : "Enviar foto"}</Text>
-                  <Pressable onPress={() => void sendPendingMedia()} disabled={chatMedia.uploading} style={{ paddingHorizontal: 16, paddingVertical: 8, borderRadius: 20, backgroundColor: colors.primary, opacity: chatMedia.uploading ? 0.6 : 1 }}><Text style={{ color: colors.background, fontWeight: "800", fontSize: 14 }}>{chatMedia.uploading ? "Enviando…" : "Enviar"}</Text></Pressable>
+                  <Pressable onPress={() => void sendPendingMedia()} style={{ paddingHorizontal: 16, paddingVertical: 8, borderRadius: 20, backgroundColor: colors.primary }}><Text style={{ color: colors.background, fontWeight: "800", fontSize: 14 }}>Enviar</Text></Pressable>
                 </View>
                 <View style={{ flex: 1, justifyContent: "center", alignItems: "center" }}>{chatMedia.pending.kind === "video" ? <JuntaVideoPlayer uri={chatMedia.pending.uri} variant="viewer" loop={true} style={{ width: "100%", height: "100%" }} /> : <Image source={{ uri: chatMedia.pending.uri }} style={{ width: "100%", height: "85%" }} contentFit="contain" cachePolicy="disk" />}</View>
                 <TextInput value={chatMedia.caption} onChangeText={chatMedia.setCaption} placeholder="Añade un comentario…" placeholderTextColor="#9CA3AF" style={{ margin: 16, color: "#FFFFFF", backgroundColor: "rgba(255,255,255,0.12)", borderRadius: 24, paddingHorizontal: 18, paddingVertical: 12, fontSize: 15 }} />
@@ -1551,40 +1008,65 @@ export default function ChatScreen() {
             </Modal>
           ) : null}
           <View className="flex-row items-end gap-2">
-            <Pressable
-              onPress={() => setAttachmentSheetVisible(true)}
-              disabled={voiceSending || chatMedia.uploading}
-              accessibilityRole="button"
-              accessibilityLabel="Adjuntar foto o vídeo"
-              style={{ width: 44, height: 48, alignItems: "center", justifyContent: "center" }}
-            >
-              <MaterialIcons name="add-circle-outline" size={26} color={colors.primary} />
-            </Pressable>
-            <ChatComposerInput
-              accessibilityLabel="Mensaje"
-              value={draft}
-              onChangeText={updateDraft}
-              editable={!recorderState.isRecording}
-              placeholder={recorderState.isRecording ? "Grabando…" : "Mensaje…"}
-              placeholderTextColor={colors.muted}
-              multiline
-              maxLength={2000}
-              style={{ flex: 1, minHeight: 44, maxHeight: 120, borderWidth: 1, borderRadius: 18, borderColor: colors.border, color: colors.foreground, backgroundColor: colors.surface, paddingHorizontal: 14, paddingVertical: 12 }}
-            />
+            {voice.active ? (
+              <ChatVoiceRecorderBar
+                startedAt={voice.startedAt}
+                locked={voice.locked}
+                maxDurationMs={MAX_VOICE_DURATION_MS}
+                colors={colors}
+                onDiscard={() => {
+                  triggerHaptic(Haptics.ImpactFeedbackStyle.Light);
+                  voice.cancel();
+                }}
+                onMaxDuration={voice.finish}
+              />
+            ) : (
+              <>
+                <Pressable
+                  onPress={() => setAttachmentSheetVisible(true)}
+                  accessibilityRole="button"
+                  accessibilityLabel="Adjuntar foto o vídeo"
+                  style={{ width: 40, height: 48, alignItems: "center", justifyContent: "center" }}
+                >
+                  <MaterialIcons name="add-circle-outline" size={26} color={colors.primary} />
+                </Pressable>
+                <ChatComposerInput
+                  accessibilityLabel="Mensaje"
+                  value={draft}
+                  onChangeText={updateDraft}
+                  placeholder="Mensaje…"
+                  placeholderTextColor={colors.muted}
+                  multiline
+                  maxLength={2000}
+                  style={{ flex: 1, minHeight: 48, maxHeight: 120, borderWidth: 1, borderRadius: 24, borderColor: colors.border, color: colors.foreground, backgroundColor: colors.surface, paddingHorizontal: 16, paddingVertical: 12, fontSize: 15 }}
+                />
+              </>
+            )}
             <VoiceRecordGestureButton
-              recording={Boolean(recorderState.isRecording || voiceUiActive)}
-              locked={voiceLocked}
-              hasText={Boolean(draft.trim())}
+              recording={voice.active}
+              locked={voice.locked}
+              hasText={hasText && !voice.active}
               onPressSendText={() => void sendMessage()}
-              onStartHold={() => void startVoiceRecording()}
-              onReleaseSend={() => void stopAndSendVoiceRecording()}
-              onCancel={() => { setVoiceUiActive(false);  triggerHaptic(Haptics.ImpactFeedbackStyle.Light); void cancelVoiceRecording(); }}
-              onLock={() => { triggerHaptic(Haptics.ImpactFeedbackStyle.Medium); setVoiceLocked(true); }}
-              disabled={voiceSending}
-              accessibilityLabel={draft.trim() ? "Enviar mensaje" : recorderState.isRecording ? "Soltar para enviar nota de voz; desliza a la izquierda para cancelar o arriba para bloquear" : "Mantén presionado para grabar nota de voz"}
-              style={({ pressed }) => ({ borderRadius: 18, backgroundColor: colors.primary, width: (recorderState.isRecording || voiceUiActive) && !voiceLocked ? 54 : 48, height: (recorderState.isRecording || voiceUiActive) && !voiceLocked ? 54 : 48, alignItems: "center", justifyContent: "center", opacity: pressed || voiceSending ? 0.72 : 1 })}
+              onStartHold={startVoice}
+              onReleaseSend={voice.finish}
+              onCancel={() => {
+                triggerHaptic(Haptics.ImpactFeedbackStyle.Light);
+                voice.cancel();
+              }}
+              onLock={() => {
+                triggerHaptic(Haptics.ImpactFeedbackStyle.Medium);
+                voice.lock();
+              }}
+              onAccessibilityRecord={() => {
+                startVoice();
+                voice.lock();
+              }}
+              hintColor={colors.foreground}
+              hintBackground={colors.surface}
+              accessibilityLabel={voice.locked ? "Enviar nota de voz" : hasText ? "Enviar mensaje" : "Grabar nota de voz"}
+              style={{ width: 48, height: 48, borderRadius: 24, backgroundColor: colors.primary, alignItems: "center", justifyContent: "center" }}
             >
-              <MaterialIcons name={draft.trim() || voiceLocked ? "send" : recorderState.isRecording ? "mic" : "mic"} size={21} color={colors.background} />
+              <MaterialIcons name={(hasText && !voice.active) || voice.locked ? "send" : "mic"} size={22} color={colors.background} />
             </VoiceRecordGestureButton>
           </View>
         </View>
@@ -1605,20 +1087,24 @@ export default function ChatScreen() {
       </Modal>
       <ChatQuickCamera visible={quickCameraVisible} onClose={() => setQuickCameraVisible(false)} onPick={handleQuickCameraAsset} />
       {videoEditor ? <StoryVideoEditor visible uri={videoEditor.asset.uri} durationMs={videoEditor.durationMs} fileSizeBytes={videoEditor.asset.fileSize} onCancel={() => setVideoEditor(null)} onPublish={publishEditedVideo} /> : null}
-      {actionsMessage ? <ChatMessageActions
-        visible
-        messageId={actionsMessage.id}
-        body={actionsMessage.body}
-        mine={actionsMessage.sender_id === user?.id}
-        deleted={Boolean(actionsMessage.deleted_at)}
-        hasMedia={Boolean(actionsMessage.media_path || actionsMessage.audio_path || actionsMessage.location_payload)}
-        onClose={() => setActionsMessage(null)}
-        onReply={() => setReplyTarget(actionsMessage)}
-        onCopy={() => void Clipboard.setStringAsync(actionsMessage.body)}
-        onReact={(emoji) => void reactToMessage(actionsMessage, emoji)}
-        onEdit={(body) => void editMessage(actionsMessage, body)}
-        onDelete={() => void deleteMessage(actionsMessage)}
-      /> : null}
+      {actionsMessage && actionsPolicy ? (
+        <ChatMessageActions
+          key={actionsMessage.id}
+          body={actionsMessage.deleted_at || actionsMessage.kind === "voice_note" ? "" : actionsMessage.body}
+          policy={actionsPolicy}
+          failed={actionsMessage.mutationStatus === "failed"}
+          myReaction={userId ? actionsMessage.reactions?.[userId] : undefined}
+          colors={colors}
+          onClose={() => setActionsMessage(null)}
+          onReply={() => setReplyTarget(actionsMessage)}
+          onCopy={() => void Clipboard.setStringAsync(actionsMessage.body)}
+          onRetry={() => void retryMessage(actionsMessage)}
+          onReact={(emoji) => void reactToMessage(actionsMessage, emoji)}
+          onEdit={(body) => void editMessage(actionsMessage, body)}
+          onDeleteForAll={() => void deleteForEveryone(actionsMessage)}
+          onDeleteForMe={() => void deleteForMe(actionsMessage)}
+        />
+      ) : null}
       <ChatMediaViewer visible={!!viewer} uri={viewer?.uri ?? null} kind={viewer?.kind ?? null} trimStartMs={viewer?.trimStartMs} trimEndMs={viewer?.trimEndMs} muted={viewer?.muted} overlayText={viewer?.overlayText} onClose={() => setViewer(null)} />
     </ScreenContainer>
   );

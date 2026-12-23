@@ -1,6 +1,7 @@
-import { memo, useMemo } from "react";
+import { memo } from "react";
 import { Pressable, Text, View } from "react-native";
 import MaterialIcons from "@expo/vector-icons/MaterialIcons";
+import { countMessageReactions } from "@/lib/chat-message-model";
 import { formatChatDateLabel, isSameMessageGroup, type CachedChatMessage } from "@/lib/chat-store";
 
 export type ChatRowMessage = CachedChatMessage & {
@@ -29,8 +30,11 @@ type Props = {
   onRetry: (item: ChatRowMessage) => void;
   renderBody: (item: ChatRowMessage, mine: boolean) => React.ReactNode;
   Swipeable: React.ComponentType<any>;
-  /** Cambia solo en la nota de voz activa para refrescar la barra sin repintar el resto */
-  playbackHint?: number;
+  onToggleReaction: (item: ChatRowMessage, emoji: string) => void;
+  myUserId?: string;
+  otherName: string;
+  /** La nota de voz de esta fila es la que está cargada en el reproductor */
+  voiceActive?: boolean;
   /** Si se define, muestra el separador con este texto (ej. "3 mensajes sin leer") */
   unreadSeparatorLabel?: string | null;
 };
@@ -45,7 +49,9 @@ function ChatMessageRowImpl({
   onRetry,
   renderBody,
   Swipeable,
-  playbackHint = 0,
+  onToggleReaction,
+  myUserId,
+  otherName,
   unreadSeparatorLabel = null,
 }: Props) {
   const grouped = isSameMessageGroup(item, previous);
@@ -62,19 +68,12 @@ function ChatMessageRowImpl({
             ? "delivered"
             : "sent";
 
-  const fallbackUnreadSeparator = useMemo(() => {
-    return (
-      !mine &&
-      !item.read_at &&
-      (!previous || previous.sender_id !== item.sender_id || Boolean(previous.read_at))
-    );
-  }, [item, mine, previous]);
-  const separatorText =
-    unreadSeparatorLabel ?? (fallbackUnreadSeparator ? "Mensajes sin leer" : null);
+  const reactions = item.deleted_at ? [] : Object.entries(countMessageReactions(item.reactions));
+  const myReaction = myUserId ? item.reactions?.[myUserId] : undefined;
 
   return (
     <View style={{ width: "100%" }}>
-      {separatorText ? (
+      {unreadSeparatorLabel ? (
         <View style={{ width: "100%", alignItems: "center", marginVertical: 10 }}>
           <View
             style={{
@@ -84,7 +83,7 @@ function ChatMessageRowImpl({
               backgroundColor: `${colors.primary}22`,
             }}
           >
-            <Text style={{ color: colors.primary, fontSize: 11, fontWeight: "800" }}>{separatorText}</Text>
+            <Text style={{ color: colors.primary, fontSize: 11, fontWeight: "800" }}>{unreadSeparatorLabel}</Text>
           </View>
         </View>
       ) : null}
@@ -94,6 +93,7 @@ function ChatMessageRowImpl({
         iconColor={colors.background}
         onLongPress={() => onLongPress(item)}
         delayLongPress={280}
+        accessibilityHint="Mantén pulsado para ver opciones"
         accessibilityLabel={mine ? "Tu mensaje" : "Mensaje recibido"}
       >
         <View
@@ -109,7 +109,7 @@ function ChatMessageRowImpl({
             opacity: item.pending ? 0.72 : 1,
           }}
         >
-          {item.reply_to_body ? (
+          {item.reply_to_body && !item.deleted_at ? (
             <View
               style={{
                 marginBottom: 6,
@@ -119,7 +119,10 @@ function ChatMessageRowImpl({
                 backgroundColor: mine ? "rgba(0,0,0,0.18)" : `${colors.primary}14`,
               }}
             >
-              <Text style={{ color: mine ? `${colors.background}CC` : colors.primary, fontSize: 11, fontWeight: "700" }} numberOfLines={2}>
+              <Text style={{ color: mine ? colors.background : colors.primary, fontSize: 12, fontWeight: "800" }} numberOfLines={1}>
+                {item.reply_to_sender_id === myUserId ? "Tú" : otherName}
+              </Text>
+              <Text style={{ color: mine ? `${colors.background}CC` : colors.muted, fontSize: 12 }} numberOfLines={2}>
                 {item.reply_to_body}
               </Text>
             </View>
@@ -132,9 +135,10 @@ function ChatMessageRowImpl({
               </Pressable>
             ) : null}
             <Text style={{ color: mine ? `${colors.background}CC` : colors.muted, fontSize: 10, fontWeight: "600" }}>
+              {item.edited_at && !item.deleted_at ? "Editado · " : ""}
               {new Date(item.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
             </Text>
-            {mine ? (
+            {mine && !item.deleted_at ? (
               deliveryStatus === "failed" ? null : deliveryStatus === "sending" ? (
                 <MaterialIcons name="schedule" size={14} color={`${colors.background}CC`} />
               ) : deliveryStatus === "sent" ? (
@@ -150,6 +154,23 @@ function ChatMessageRowImpl({
           </View>
         </View>
       </Swipeable>
+      {reactions.length > 0 ? (
+        <View style={{ alignSelf: mine ? "flex-end" : "flex-start", flexDirection: "row", gap: 4, marginTop: -8, marginBottom: 4, marginHorizontal: 10 }}>
+          {reactions.map(([emoji, count]) => (
+            <Pressable
+              key={emoji}
+              onPress={() => onToggleReaction(item, emoji)}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={`${count} ${count === 1 ? "reacción" : "reacciones"} ${emoji}${myReaction === emoji ? ", incluida la tuya. Toca para quitarla" : ""}`}
+              style={{ flexDirection: "row", alignItems: "center", gap: 3, paddingHorizontal: 7, paddingVertical: 2, borderRadius: 12, borderWidth: 2, borderColor: colors.background, backgroundColor: colors.surface }}
+            >
+              <Text style={{ fontSize: 14 }}>{emoji}</Text>
+              {count > 1 ? <Text style={{ color: colors.muted, fontSize: 11, fontWeight: "700" }}>{count}</Text> : null}
+            </Pressable>
+          ))}
+        </View>
+      ) : null}
       {showDateSeparator ? (
         <View style={{ width: "100%", alignItems: "center", marginTop: 12, marginBottom: 4 }}>
           <Text style={{ color: colors.muted, fontSize: 10, fontWeight: "800", letterSpacing: 0.6 }}>
@@ -179,10 +200,17 @@ function propsAreEqual(prev: Props, next: Props) {
     a.overlay_text === b.overlay_text &&
     prev.mine === next.mine &&
     prev.previous?.id === next.previous?.id &&
-    prev.previous?.read_at === next.previous?.read_at &&
     prev.colors.primary === next.colors.primary &&
     prev.colors.surface === next.colors.surface &&
-    prev.playbackHint === next.playbackHint &&
+    a.audio_path === b.audio_path &&
+    a.media_path === b.media_path &&
+    a.reply_to_body === b.reply_to_body &&
+    prev.colors.background === next.colors.background &&
+    prev.colors.muted === next.colors.muted &&
+    prev.myUserId === next.myUserId &&
+    prev.otherName === next.otherName &&
+    prev.voiceActive === next.voiceActive &&
+    prev.onToggleReaction === next.onToggleReaction &&
     prev.unreadSeparatorLabel === next.unreadSeparatorLabel &&
     prev.onReply === next.onReply &&
     prev.onLongPress === next.onLongPress &&

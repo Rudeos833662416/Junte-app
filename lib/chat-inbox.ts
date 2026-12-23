@@ -1,4 +1,4 @@
-import type { CachedConversation, InboxLastStatus } from "./chat-store";
+import { messagePreviewText, type CachedConversation, type InboxLastStatus } from "./chat-store";
 
 export type InboxMessage = {
   id: string;
@@ -39,7 +39,7 @@ export function upsertInboxConversation(
     otherId,
     name: profile.name?.trim() || existing?.name || "Chat",
     avatarUrl: profile.avatarUrl ?? existing?.avatarUrl ?? null,
-    lastBody: message.deleted_at ? "Mensaje eliminado" : message.body,
+    lastBody: messagePreviewText(message),
     lastAt: message.created_at,
     lastMessageId: message.id,
     lastFromMe: fromMe,
@@ -68,7 +68,7 @@ export function applyInboxMessageStatusUpdate(
       if (message.created_at > item.lastAt) {
         return {
           ...item,
-          lastBody: message.deleted_at ? "Mensaje eliminado" : message.body || item.lastBody,
+          lastBody: messagePreviewText(message) || item.lastBody,
           lastAt: message.created_at,
           lastMessageId: message.id,
           lastFromMe: fromMe,
@@ -89,7 +89,7 @@ export function applyInboxMessageStatusUpdate(
       lastMessageId: message.id,
       lastFromMe: fromMe,
       lastStatus: statusFromMessage(message, fromMe),
-      lastBody: message.deleted_at ? "Mensaje eliminado" : message.body || item.lastBody,
+      lastBody: messagePreviewText(message) || item.lastBody,
       unread:
         message.recipient_id === currentUserId && message.read_at
           ? Math.max(0, item.unread - (item.unread > 0 ? 1 : 0))

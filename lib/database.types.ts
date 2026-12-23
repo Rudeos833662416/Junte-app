@@ -586,6 +586,10 @@ export type Database = {
       }
     }
     Functions: {
+      hide_direct_messages: {
+        Args: { p_message_ids: string[] }
+        Returns: number
+      }
       upsert_push_token: {
         Args: {
           p_installation_id: string

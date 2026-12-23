@@ -20,6 +20,8 @@ import {
   getCachedInbox,
   getDraft,
   hydrateChatStore,
+  hydrateConversation,
+  messagePreviewText,
   setCachedInbox,
   subscribeInbox,
   type CachedConversation,
@@ -41,6 +43,7 @@ type InboxRpcRow = {
   other_avatar_url: string | null;
   last_message_id?: string | null;
   last_body: string;
+  last_kind?: string | null;
   last_created_at: string;
   last_sender_id?: string | null;
   last_read_at?: string | null;
@@ -95,7 +98,7 @@ export default function MessagesInboxScreen({ embedded = false, asTab = false }:
             otherId: row.other_id,
             name: row.other_name?.trim() || "Chat",
             avatarUrl: row.other_avatar_url || null,
-            lastBody: row.last_deleted_at ? "Mensaje eliminado" : row.last_body,
+            lastBody: messagePreviewText({ body: row.last_body, kind: row.last_kind, deleted_at: row.last_deleted_at }),
             lastAt: row.last_created_at,
             unread: row.unread_count,
             lastMessageId: row.last_message_id ?? null,
@@ -181,6 +184,8 @@ export default function MessagesInboxScreen({ embedded = false, asTab = false }:
         const cached = sortByLastAtDesc(getCachedInbox());
         setItems(cached);
         if (cached.length > 0) setLoading(false);
+        // Conversaciones recientes en memoria: al tocarlas se abren ya pintadas.
+        for (const item of cached.slice(0, 12)) void hydrateConversation(userId, item.otherId);
         await load(false);
       })();
       return () => {
@@ -311,6 +316,7 @@ export default function MessagesInboxScreen({ embedded = false, asTab = false }:
   }, [userId]);
 
   const handleOpenConversation = useCallback((item: Conversation) => {
+    if (userId) void hydrateConversation(userId, item.otherId);
     const updated = getCachedInbox().map((conv) =>
       conv.otherId === item.otherId ? { ...conv, unread: 0 } : conv,
     );
@@ -321,7 +327,7 @@ export default function MessagesInboxScreen({ embedded = false, asTab = false }:
       pathname: "/chat/[id]",
       params: { id: item.otherId, name: item.name, avatarUrl: item.avatarUrl ?? "" },
     });
-  }, []);
+  }, [userId]);
 
   const empty = useMemo(
     () => (

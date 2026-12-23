@@ -21,8 +21,10 @@ describe("pulido de notificaciones", () => {
   it("publica y procesa la acción de marcar el chat como leído", () => {
     expect(clientSource).toContain('identifier: "CHAT_MARK_READ"');
     expect(functionSource).toContain('["CHAT_REPLY", "CHAT_MARK_READ"]');
-    expect(layoutSource).toContain('response.actionIdentifier === "CHAT_MARK_READ"');
-    expect(layoutSource).toContain('action: "mark_read"');
+    const actions = readFileSync(resolve(process.cwd(), "lib/notification-chat-actions.ts"), "utf8");
+    expect(layoutSource).toContain("handleChatNotificationAction(response, userId)");
+    expect(actions).toContain('response.actionIdentifier === "CHAT_MARK_READ"');
+    expect(actions).toContain('action: "mark_read"');
   });
 
   it("acepta los MIME que Expo Audio puede producir", () => {

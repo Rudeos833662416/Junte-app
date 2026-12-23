@@ -1,83 +1,131 @@
-import { useEffect, useState } from "react";
-import { Alert, Modal, Pressable, Text, TextInput, View } from "react-native";
+import { useState } from "react";
+import { KeyboardAvoidingView, Modal, Pressable, Text, TextInput, View } from "react-native";
+import MaterialIcons from "@expo/vector-icons/MaterialIcons";
 import * as Haptics from "expo-haptics";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import type { ChatMessageActionPolicy } from "@/lib/chat-message-actions-policy";
 
 export const CHAT_REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🙏"] as const;
 
+type IconName = React.ComponentProps<typeof MaterialIcons>["name"];
+
 type Props = {
-  visible: boolean;
-  messageId: string;
   body: string;
-  mine: boolean;
-  deleted?: boolean;
-  hasMedia?: boolean;
+  policy: ChatMessageActionPolicy;
+  failed: boolean;
+  myReaction?: string;
+  colors: { surface: string; border: string; foreground: string; muted: string; primary: string; background: string; error: string };
   onClose: () => void;
   onReply: () => void;
   onCopy: () => void;
-  onReact: (emoji: string) => void | Promise<void>;
-  onEdit: (body: string) => void | Promise<void>;
-  onDelete: () => void | Promise<void>;
+  onRetry: () => void;
+  onReact: (emoji: string) => void;
+  onEdit: (body: string) => void;
+  onDeleteForAll: () => void;
+  onDeleteForMe: () => void;
 };
 
-export function ChatMessageActions({
-  visible,
-  body,
-  mine,
-  deleted = false,
-  hasMedia = false,
-  onClose,
-  onReply,
-  onCopy,
-  onReact,
-  onEdit,
-  onDelete,
-}: Props) {
-  const [editing, setEditing] = useState(false);
+export function ChatMessageActions({ body, policy, failed, myReaction, colors, onClose, onReply, onCopy, onRetry, onReact, onEdit, onDeleteForAll, onDeleteForMe }: Props) {
+  const insets = useSafeAreaInsets();
+  const [step, setStep] = useState<"menu" | "edit" | "delete">("menu");
   const [draft, setDraft] = useState(body);
 
-  useEffect(() => {
-    if (visible) {
-      setDraft(body);
-      setEditing(false);
-    }
-  }, [body, visible]);
-
-  const haptic = () => void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined);
-  const closeAfter = (action: () => void | Promise<void>) => {
-    haptic();
+  const run = (action: () => void) => {
+    void Haptics.selectionAsync().catch(() => undefined);
     onClose();
-    void action();
+    action();
   };
 
+  const row = (icon: IconName, label: string, onPress: () => void, danger = false) => (
+    <Pressable
+      key={label}
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      style={({ pressed }) => ({ minHeight: 50, flexDirection: "row", alignItems: "center", gap: 16, paddingHorizontal: 8, borderRadius: 12, backgroundColor: pressed ? `${colors.muted}22` : "transparent" })}
+    >
+      <MaterialIcons name={icon} size={22} color={danger ? colors.error : colors.foreground} />
+      <Text style={{ color: danger ? colors.error : colors.foreground, fontSize: 16 }}>{label}</Text>
+    </Pressable>
+  );
+
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
-      <Pressable style={{ flex: 1, justifyContent: "flex-end", backgroundColor: "rgba(0,0,0,0.48)" }} onPress={onClose}>
-        <Pressable onPress={() => undefined} style={{ padding: 18, borderTopLeftRadius: 24, borderTopRightRadius: 24, backgroundColor: "#181818", gap: 14 }}>
-          <View style={{ flexDirection: "row", justifyContent: "center", gap: 8 }}>
-            {CHAT_REACTIONS.map((emoji) => (
-              <Pressable key={emoji} onPress={() => closeAfter(() => onReact(emoji))} accessibilityRole="button" accessibilityLabel={`Reaccionar ${emoji}`} style={{ width: 42, height: 42, alignItems: "center", justifyContent: "center", borderRadius: 21, backgroundColor: "#2A2A2A" }}>
-                <Text style={{ fontSize: 21 }}>{emoji}</Text>
-              </Pressable>
-            ))}
-          </View>
-          {editing ? (
-            <View style={{ gap: 10 }}>
-              <TextInput value={draft} onChangeText={setDraft} autoFocus multiline maxLength={1000} style={{ minHeight: 80, borderRadius: 14, padding: 12, color: "#FFF", backgroundColor: "#2A2A2A" }} />
-              <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 10 }}>
-                <Pressable onPress={() => setEditing(false)} style={{ padding: 10 }}><Text style={{ color: "#BDBDBD", fontWeight: "700" }}>Cancelar</Text></Pressable>
-                <Pressable onPress={() => { const next = draft.trim(); if (!next) { Alert.alert("Mensaje vacío", "Escribe algo antes de guardar."); return; } closeAfter(() => onEdit(next)); }} style={{ padding: 10 }}><Text style={{ color: "#FF6A00", fontWeight: "800" }}>Guardar</Text></Pressable>
+    <Modal visible transparent statusBarTranslucent navigationBarTranslucent animationType="fade" onRequestClose={step === "menu" ? onClose : () => setStep("menu")}>
+      <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
+        <Pressable accessibilityLabel="Cerrar" style={{ flex: 1, justifyContent: "flex-end", backgroundColor: "rgba(0,0,0,0.5)" }} onPress={onClose}>
+          <Pressable
+            accessible={false}
+            onPress={() => undefined}
+            style={{ paddingHorizontal: 16, paddingTop: 14, paddingBottom: Math.max(insets.bottom, 12) + 6, borderTopLeftRadius: 24, borderTopRightRadius: 24, backgroundColor: colors.surface }}
+          >
+            {step === "menu" ? (
+              <>
+                {policy.canReact ? (
+                  <View style={{ flexDirection: "row", justifyContent: "space-between", marginBottom: 10 }}>
+                    {CHAT_REACTIONS.map((emoji) => {
+                      const selected = myReaction === emoji;
+                      return (
+                        <Pressable
+                          key={emoji}
+                          onPress={() => run(() => onReact(emoji))}
+                          accessibilityRole="button"
+                          accessibilityState={{ selected }}
+                          accessibilityLabel={selected ? `Quitar reacción ${emoji}` : `Reaccionar ${emoji}`}
+                          style={({ pressed }) => ({ width: 48, height: 48, alignItems: "center", justifyContent: "center", borderRadius: 24, backgroundColor: selected ? `${colors.primary}44` : `${colors.muted}22`, transform: [{ scale: pressed ? 1.15 : 1 }] })}
+                        >
+                          <Text style={{ fontSize: 25 }}>{emoji}</Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                ) : null}
+                {failed ? row("refresh", "Reintentar", () => run(onRetry)) : null}
+                {policy.canReply ? row("reply", "Responder", () => run(onReply)) : null}
+                {body ? row("content-copy", "Copiar", () => run(onCopy)) : null}
+                {policy.canEdit ? row("edit", "Editar", () => setStep("edit")) : null}
+                {policy.canDelete || policy.canDeleteForMe
+                  ? row("delete-outline", policy.canDelete ? "Eliminar" : "Eliminar para mí", () => (policy.canDelete ? setStep("delete") : run(onDeleteForMe)), true)
+                  : null}
+              </>
+            ) : null}
+            {step === "delete" ? (
+              <>
+                <Text style={{ color: colors.foreground, fontSize: 17, fontWeight: "700", paddingHorizontal: 8, marginBottom: 6 }}>¿Eliminar mensaje?</Text>
+                {row("delete-forever", "Eliminar para todos", () => run(onDeleteForAll), true)}
+                {row("delete-outline", "Eliminar para mí", () => run(onDeleteForMe), true)}
+                {row("close", "Cancelar", onClose)}
+              </>
+            ) : null}
+            {step === "edit" ? (
+              <View style={{ gap: 10 }}>
+                <Text style={{ color: colors.foreground, fontSize: 17, fontWeight: "700" }}>Editar mensaje</Text>
+                <TextInput
+                  value={draft}
+                  onChangeText={setDraft}
+                  autoFocus
+                  multiline
+                  maxLength={2000}
+                  accessibilityLabel="Texto del mensaje"
+                  style={{ minHeight: 48, maxHeight: 160, borderRadius: 16, borderWidth: 1, borderColor: colors.border, paddingHorizontal: 14, paddingVertical: 12, fontSize: 16, color: colors.foreground, backgroundColor: colors.background }}
+                />
+                <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8 }}>
+                  <Pressable onPress={() => setStep("menu")} accessibilityRole="button" style={{ minHeight: 44, paddingHorizontal: 16, justifyContent: "center" }}>
+                    <Text style={{ color: colors.muted, fontWeight: "700" }}>Cancelar</Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => run(() => onEdit(draft.trim()))}
+                    disabled={!draft.trim() || draft.trim() === body.trim()}
+                    accessibilityRole="button"
+                    style={{ minHeight: 44, paddingHorizontal: 20, justifyContent: "center", borderRadius: 22, backgroundColor: colors.primary, opacity: !draft.trim() || draft.trim() === body.trim() ? 0.4 : 1 }}
+                  >
+                    <Text style={{ color: colors.background, fontWeight: "800" }}>Guardar</Text>
+                  </Pressable>
+                </View>
               </View>
-            </View>
-          ) : (
-            <>
-              <Pressable onPress={() => closeAfter(onReply)} style={{ paddingVertical: 10 }}><Text style={{ color: "#FFF", fontSize: 16 }}>Responder</Text></Pressable>
-              {!deleted && body ? <Pressable onPress={() => closeAfter(onCopy)} style={{ paddingVertical: 10 }}><Text style={{ color: "#FFF", fontSize: 16 }}>Copiar texto</Text></Pressable> : null}
-              {mine && !deleted && !hasMedia && body ? <Pressable onPress={() => { haptic(); setEditing(true); }} style={{ paddingVertical: 10 }}><Text style={{ color: "#FFF", fontSize: 16 }}>Editar</Text></Pressable> : null}
-              {mine && !deleted ? <Pressable onPress={() => closeAfter(onDelete)} style={{ paddingVertical: 10 }}><Text style={{ color: "#FF6B6B", fontSize: 16, fontWeight: "700" }}>Eliminar para todos</Text></Pressable> : null}
-            </>
-          )}
+            ) : null}
+          </Pressable>
         </Pressable>
-      </Pressable>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }

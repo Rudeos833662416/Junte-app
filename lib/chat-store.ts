@@ -46,6 +46,17 @@ export type CachedConversation = {
   lastStatus?: InboxLastStatus | null;
 };
 
+/** Texto de una línea para bandeja y citas: una foto sin comentario no debe verse vacía. */
+export function messagePreviewText(message: { body?: string | null; kind?: string | null; deleted_at?: string | null }) {
+  if (message.deleted_at) return "Mensaje eliminado";
+  const body = message.body?.trim() ?? "";
+  if (message.kind === "image") return body ? `📷 ${body}` : "📷 Foto";
+  if (message.kind === "video") return body ? `🎥 ${body}` : "🎥 Vídeo";
+  if (message.kind === "voice_note") return "🎤 Nota de voz";
+  if (message.kind === "location") return `📍 ${body || "Ubicación"}`;
+  return body;
+}
+
 type LegacyPersistedChatStore = {
   inbox?: CachedConversation[];
   conversations?: Record<string, CachedChatMessage[]>;
@@ -299,6 +310,46 @@ export function markInboxConversationRead(otherId: string) {
   }
 }
 
+/** Recalcula la vista previa tras eliminar u ocultar; sin mensajes, la conversación sale de la bandeja. */
+export function syncInboxPreview(otherId: string, messages: readonly CachedChatMessage[], myUserId: string) {
+  const current = inboxCache.find((item) => item.otherId === otherId);
+  if (!current) return;
+  const last = messages[0];
+  if (!last) {
+    inboxCache = inboxCache.filter((item) => item.otherId !== otherId);
+  } else {
+    const fromMe = last.sender_id === myUserId;
+    const lastStatus: InboxLastStatus | null = !fromMe
+      ? null
+      : last.mutationStatus === "failed"
+        ? "failed"
+        : last.pending
+          ? "sending"
+          : last.read_at
+            ? "read"
+            : last.delivered_at
+              ? "delivered"
+              : "sent";
+    inboxCache = inboxCache
+      .map((item) =>
+        item.otherId === otherId
+          ? {
+              ...item,
+              lastBody: messagePreviewText(last),
+              lastAt: last.created_at,
+              lastMessageId: last.id,
+              lastFromMe: fromMe,
+              lastStatus,
+            }
+          : item,
+      )
+      .sort((a, b) => (a.lastAt < b.lastAt ? 1 : -1));
+  }
+  inboxDirty = true;
+  schedulePersist();
+  notifyInboxListeners();
+}
+
 export function getUnreadConversationsCount() {
   return inboxCache.reduce((sum, item) => sum + (item.unread > 0 ? 1 : 0), 0);
 }
@@ -371,7 +422,56 @@ export function mergeCachedMessage(messages: CachedChatMessage[], message: Cache
     next[byClientId] = mergeMessageFields(messages[byClientId], message);
     return next;
   }
-  return [message, ...messages].sort((a, b) => (a.created_at < b.created_at ? 1 : -1)).slice(0, MAX_CACHED_MESSAGES);
+  // Sin recorte: el límite es solo de la caché (setCachedConversation). Recortar aquí
+  // descartaba el historial recién cargado al pasar de 80 mensajes.
+  return [message, ...messages].sort(byNewestFirst);
+}
+
+function byNewestFirst(a: CachedChatMessage, b: CachedChatMessage) {
+  if (a.created_at === b.created_at) return 0;
+  return a.created_at < b.created_at ? 1 : -1;
+}
+
+/** Une varias filas de una vez: O(n log n) y conserva la identidad de las que no cambian. */
+export function mergeCachedMessages<T extends CachedChatMessage>(messages: T[], incoming: readonly T[]): T[] {
+  if (incoming.length === 0) return messages;
+  const next = [...messages];
+  const byId = new Map<string, number>();
+  const byClientId = new Map<string, number>();
+  next.forEach((item, index) => {
+    byId.set(item.id, index);
+    if (item.client_message_id) byClientId.set(item.client_message_id, index);
+  });
+  let changed = false;
+  for (const row of incoming) {
+    const index = byId.get(row.id) ?? (row.client_message_id ? byClientId.get(row.client_message_id) : undefined);
+    if (index === undefined) {
+      byId.set(row.id, next.length);
+      if (row.client_message_id) byClientId.set(row.client_message_id, next.length);
+      next.push({ ...row, pending: false });
+      changed = true;
+      continue;
+    }
+    const merged = mergeMessageFields(next[index], row) as T;
+    if (isSameMessageContent(next[index], merged)) continue;
+    next[index] = merged;
+    byId.set(row.id, index);
+    changed = true;
+  }
+  return changed ? next.sort(byNewestFirst) : messages;
+}
+
+function isSameMessageContent(a: CachedChatMessage, b: CachedChatMessage) {
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]) as Set<keyof CachedChatMessage>;
+  for (const key of keys) {
+    const left = a[key] ?? null;
+    const right = b[key] ?? null;
+    if (left === right) continue;
+    if (key === "pending" && !left && !right) continue;
+    if (typeof left === "object" && typeof right === "object" && JSON.stringify(left) === JSON.stringify(right)) continue;
+    return false;
+  }
+  return true;
 }
 
 export function replaceCachedMessage(messages: CachedChatMessage[], message: CachedChatMessage) {

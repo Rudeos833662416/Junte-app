@@ -1,6 +1,6 @@
 import { MaterialIcons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
-import { useRef, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { Animated, PanResponder, Pressable, type GestureResponderEvent, type StyleProp, type ViewStyle } from "react-native";
 
 const REPLY_THRESHOLD = 56;
@@ -16,11 +16,16 @@ type Props = {
   delayLongPress?: number;
   accessibilityRole?: "button" | "none";
   accessibilityLabel?: string;
+  accessibilityHint?: string;
 };
 
-export function SwipeableMessageBubble({ children, style, color, iconColor, onReply, onLongPress, delayLongPress, accessibilityRole, accessibilityLabel }: Props) {
+export function SwipeableMessageBubble({ children, style, color, iconColor, onReply, onLongPress, delayLongPress, accessibilityRole, accessibilityLabel, accessibilityHint }: Props) {
   const translateX = useRef(new Animated.Value(0)).current;
   const thresholdReached = useRef(false);
+  const onReplyRef = useRef(onReply);
+  useEffect(() => {
+    onReplyRef.current = onReply;
+  }, [onReply]);
   const responder = useRef(
     PanResponder.create({
       onMoveShouldSetPanResponder: (_event, gesture) => Math.abs(gesture.dx) > 5 && Math.abs(gesture.dx) > Math.abs(gesture.dy),
@@ -39,7 +44,7 @@ export function SwipeableMessageBubble({ children, style, color, iconColor, onRe
         const shouldReply = gesture.dx >= REPLY_THRESHOLD;
         Animated.spring(translateX, { toValue: 0, useNativeDriver: true, speed: 22, bounciness: 7 }).start();
         thresholdReached.current = false;
-        if (shouldReply) onReply();
+        if (shouldReply) onReplyRef.current();
       },
       onPanResponderTerminate: () => {
         thresholdReached.current = false;
@@ -58,6 +63,7 @@ export function SwipeableMessageBubble({ children, style, color, iconColor, onRe
         delayLongPress={delayLongPress}
         accessibilityRole={accessibilityRole}
         accessibilityLabel={accessibilityLabel}
+        accessibilityHint={accessibilityHint}
         style={style}
       >
         {children}

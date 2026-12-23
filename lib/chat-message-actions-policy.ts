@@ -7,6 +7,7 @@ export type ChatMessageActionInput = {
   pending: boolean;
   deleted: boolean;
   hasMedia: boolean;
+  failed?: boolean;
 };
 
 export type ChatMessageActionPolicy = {
@@ -15,6 +16,7 @@ export type ChatMessageActionPolicy = {
   canReact: boolean;
   canEdit: boolean;
   canDelete: boolean;
+  canDeleteForMe: boolean;
   canMarkAsRead: boolean;
   readActionRequiredForReaction: boolean;
   readActionRequiredForDelete: boolean;
@@ -30,6 +32,8 @@ export function getChatMessageActionPolicy(input: ChatMessageActionInput): ChatM
     canReact: available,
     canEdit: available && isMine && !input.hasMedia,
     canDelete: available && isMine,
+    // También un mensaje ya eliminado o uno propio que no llegó a enviarse.
+    canDeleteForMe: hasRemoteId || (isMine && input.failed === true),
     canMarkAsRead: available && !isMine,
     readActionRequiredForReaction: false,
     readActionRequiredForDelete: false,
