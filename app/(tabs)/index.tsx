@@ -15,9 +15,10 @@ import * as Haptics from "expo-haptics";
 import Constants from "expo-constants";
 import * as Location from "expo-location";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Alert, Image as RNImage, Platform, Pressable, ScrollView, Text, View } from "react-native";
+import { Alert, Image as RNImage, Platform, Pressable, ScrollView, Text, View, useWindowDimensions } from "react-native";
 import { Image } from "expo-image";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { floatingTabBar } from "@/lib/tab-bar";
 
 type Coordinates = { latitude: number; longitude: number };
 
@@ -34,6 +35,10 @@ export default function HomeScreen() {
   const colors = useColors();
   const { colorScheme } = useThemeContext();
   const insets = useSafeAreaInsets();
+  const { width } = useWindowDimensions();
+  // Convierte píxeles de la referencia (672 px de ancho) a la pantalla actual.
+  const u = (px: number) => Math.round((px * Math.min(width, 500)) / 672);
+  const headerTop = Math.max(insets.top, u(190) - 28);
   const router = useRouter();
   const { user } = useAuth({ autoFetch: true });
   const { revision } = useAppRefresh();
@@ -287,13 +292,17 @@ export default function HomeScreen() {
     <ScreenContainer className="p-0" edges={["left", "right"]}>
       {/* Mapa decorativo de fondo (imagen estática: sin coste de mapa nativo) */}
       <Image
-        source={require("@/assets/images/home-map-bg.jpg")}
-        style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, opacity: colorScheme === "light" ? 0.14 : 1 }}
+        source={
+          colorScheme === "light"
+            ? require("@/assets/images/home-map-bg-light.jpg")
+            : require("@/assets/images/home-map-bg.jpg")
+        }
+        style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }}
         contentFit="cover"
         accessible={false}
       />
       <View style={{ flex: 1 }}>
-        <View style={{ paddingTop: insets.top }}>
+        <View style={{ paddingTop: headerTop }}>
           <View
             style={{
               height: 56,
@@ -338,21 +347,25 @@ export default function HomeScreen() {
                 borderRadius: 22,
                 alignItems: "center",
                 justifyContent: "center",
-                backgroundColor: pressed ? `${colors.primary}22` : `${colors.surface}`,
-                borderWidth: 1,
-                borderColor: pressed ? colors.primary : colors.border,
-                opacity: pressed ? 0.92 : 1,
+                backgroundColor: colors.primary,
+                opacity: pressed ? 0.85 : 1,
                 transform: [{ scale: pressed ? 0.92 : 1 }],
               })}
             >
-              <IconSymbol name="bell.fill" size={22} color={colors.primary} />
+              <IconSymbol name="bell.fill" size={22} color="#17120E" />
               <ActivityUnreadBadge />
             </Pressable>
           </View>
-          <StoriesScreen bar />
+          <View style={{ marginTop: Math.max(0, u(269) - headerTop - 56 - 8) }}>
+            <StoriesScreen bar />
+          </View>
         </View>
-        <ScrollView contentContainerStyle={{ flexGrow: 1, padding: 24 }} showsVerticalScrollIndicator={false}>
-          <View className="flex-1 justify-center gap-7">
+        <ScrollView contentContainerStyle={{
+            paddingHorizontal: u(36),
+            paddingTop: Math.max(8, u(221) - 110),
+            paddingBottom: floatingTabBar(width, insets.bottom).space + 16,
+          }} showsVerticalScrollIndicator={false}>
+          <View>
             <View className="items-center gap-2">
               <Text className="text-4xl font-bold text-foreground">
                 {isCheckedIn ? "¡Brindis activo!" : "¿Dónde estás?"}
@@ -364,8 +377,8 @@ export default function HomeScreen() {
 
           <View className="items-center">
             {!isCheckedIn ? (
-              <View style={{ width: "100%", alignItems: "center", marginBottom: 12, zIndex: 40 }}>
-                <View style={{ position: "relative", alignItems: "center", transform: [{ translateX: 64 }] }}>
+              <View style={{ width: "100%", alignItems: "center", marginTop: Math.max(10, u(91) - 39), marginBottom: Math.max(4, u(63) - 31), zIndex: 40 }}>
+                <View style={{ position: "relative", alignItems: "center", transform: [{ translateX: u(95) }] }}>
                   <Pressable
                     onPress={() => {
                       setVisibilityMenuOpen((open) => !open);
@@ -388,7 +401,7 @@ export default function HomeScreen() {
                     <Text style={{ color: colors.foreground, fontSize: 13, fontWeight: "700" }}>
                       {visibilityLabel}
                     </Text>
-                    <Text style={{ fontSize: 14, color: colors.muted }}>✎</Text>
+                    <Ionicons name="pencil-outline" size={15} color={colors.foreground} />
                   </Pressable>
 
                   {visibilityMenuOpen ? (
@@ -519,7 +532,7 @@ export default function HomeScreen() {
             ) : null}
           </View>
 
-            <View className="gap-3">
+            <View style={{ marginTop: Math.max(20, u(55) - 11) }}>
               <Pressable
                 onPress={() => router.push("/(tabs)/map")}
                 style={({ pressed }) => ({

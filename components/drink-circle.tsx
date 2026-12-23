@@ -6,6 +6,7 @@ import {
   Text,
   View,
   Platform,
+  useWindowDimensions,
 } from "react-native";
 import * as Haptics from "expo-haptics";
 import { useColors } from "@/hooks/use-colors";
@@ -67,7 +68,6 @@ type Props = {
   onSelectionChange?: (categoryId: DrinkCategoryId, variant: string) => void;
 };
 
-const SIZE = 196;
 const SWIPE_THRESHOLD = 36;
 
 export function DrinkCircle({
@@ -79,6 +79,9 @@ export function DrinkCircle({
   onSelectionChange,
 }: Props) {
   const colors = useColors();
+  const { width: screenWidth } = useWindowDimensions();
+  // Diámetro proporcional a la referencia (285 de 672 px de ancho).
+  const SIZE = Math.round((Math.min(screenWidth, 500) * 285) / 672);
   const [categoryIndex, setCategoryIndex] = useState(0);
   const [variantIndex, setVariantIndex] = useState(0);
   const pulse = useRef(new Animated.Value(0)).current;
@@ -239,7 +242,7 @@ export function DrinkCircle({
 
       <Text
         style={{
-          marginTop: 14,
+          marginTop: 16,
           fontSize: 17,
           fontWeight: "700",
           color: active ? activeColor : colors.foreground,

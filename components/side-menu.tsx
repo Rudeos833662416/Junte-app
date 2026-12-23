@@ -16,7 +16,7 @@ export function SideMenu({ visible, onClose }: { visible: boolean; onClose: () =
   const { width } = useWindowDimensions();
   const { logout } = useAuth({ autoFetch: true });
   const { colorScheme, setColorScheme } = useThemeContext();
-  const panelWidth = Math.min(320, Math.max(width * 0.5, 250));
+  const panelWidth = Math.min(320, Math.max((width * 326) / 672, 230));
   const progress = useRef(new Animated.Value(0)).current;
   const [mounted, setMounted] = useState(visible);
 

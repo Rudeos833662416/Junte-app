@@ -1,12 +1,15 @@
 import { Tabs, usePathname, useRouter } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Dimensions, Modal, PanResponder, Platform, Pressable, Text, View } from "react-native";
+import { Dimensions, Modal, PanResponder, Platform, Pressable, Text, View, useWindowDimensions } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Location from "expo-location";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { HapticTab } from "@/components/haptic-tab";
 import Ionicons from "@expo/vector-icons/Ionicons";
+import { TicketStarIcon } from "@/components/ticket-star-icon";
+import { floatingTabBar } from "@/lib/tab-bar";
+import { useThemeContext } from "@/lib/theme-provider";
 import { useColors } from "@/hooks/use-colors";
 import { useAuth } from "@/hooks/use-auth";
 import { supabase } from "@/lib/supabase";
@@ -64,8 +67,9 @@ export default function TabLayout() {
   const insets = useSafeAreaInsets();
   const pathname = usePathname();
   const router = useRouter();
-  const bottomPadding = Platform.OS === "web" ? 12 : Math.max(insets.bottom, 8);
-  const tabBarHeight = 56 + bottomPadding;
+  const { width } = useWindowDimensions();
+  const { colorScheme } = useThemeContext();
+  const bar = floatingTabBar(width, insets.bottom);
   const swipeRoutes = ["/(tabs)", "/(tabs)/friends", "/(tabs)/map", "/(tabs)/inbox", "/(tabs)/events"] as const;
   const currentTabIndex = Math.max(0, swipeRoutes.findIndex((route) => pathname === route || (route === "/(tabs)" && pathname === "/")));
   const currentTabIndexRef = useRef(currentTabIndex);
@@ -95,26 +99,30 @@ export default function TabLayout() {
     <View style={{ flex: 1 }} {...swipeResponder.panHandlers}>
       <Tabs
       screenOptions={{
-        tabBarActiveTintColor: colors.primary,
+        tabBarActiveTintColor: colors.foreground,
         tabBarInactiveTintColor: colors.foreground,
         headerShown: false,
         lazy: true,
         freezeOnBlur: true,
         tabBarButton: HapticTab,
+        tabBarHideOnKeyboard: true,
+        // La barra flota; las demás pantallas reservan su altura para no quedar tapadas.
+        sceneStyle: { paddingBottom: bar.space, backgroundColor: colors.background },
         tabBarStyle: {
-          paddingTop: 7,
-          paddingBottom: bottomPadding,
-          height: tabBarHeight,
-          backgroundColor: colors.surface,
+          position: "absolute",
+          marginHorizontal: bar.side,
+          bottom: bar.bottom,
+          height: bar.height,
+          paddingTop: 5,
+          paddingBottom: 5,
+          borderRadius: bar.height / 2,
           borderTopWidth: 0,
-          borderTopLeftRadius: 22,
-          borderTopRightRadius: 22,
-          overflow: "visible",
+          backgroundColor: colorScheme === "light" ? colors.surface : "#0D0D0D",
           elevation: 12,
-          shadowColor: colors.abyss,
-          shadowOpacity: 0.18,
-          shadowRadius: 16,
-          shadowOffset: { width: 0, height: -4 },
+          shadowColor: "#000",
+          shadowOpacity: 0.25,
+          shadowRadius: 12,
+          shadowOffset: { width: 0, height: 4 },
         },
       }}
     >
@@ -122,6 +130,8 @@ export default function TabLayout() {
         name="index"
         options={{
           title: "Inicio",
+          // En Inicio el mapa de fondo pasa por detrás de la barra.
+          sceneStyle: { paddingBottom: 0 },
           tabBarIcon: ({ color }) => <Ionicons size={26} name="home-outline" color={color} />,
         }}
       />
@@ -137,8 +147,8 @@ export default function TabLayout() {
         options={{
           title: "Mapa",
           tabBarIcon: () => (
-            <View style={{ width: 52, height: 52, marginTop: -26, borderRadius: 26, alignItems: "center", justifyContent: "center", backgroundColor: colors.primary }}>
-              <Ionicons size={28} name="location-outline" color="#17120E" />
+            <View style={{ width: 38, height: 38, marginTop: -8, borderRadius: 19, alignItems: "center", justifyContent: "center", backgroundColor: colors.primary }}>
+              <Ionicons size={23} name="location-outline" color="#17120E" />
             </View>
           ),
         }}
@@ -161,7 +171,7 @@ export default function TabLayout() {
         name="events"
         options={{
           title: "Eventos",
-          tabBarIcon: ({ color }) => <Ionicons size={26} name="ticket-outline" color={color} />,
+          tabBarIcon: ({ color }) => <TicketStarIcon color={String(color)} />,
         }}
       />
       <Tabs.Screen

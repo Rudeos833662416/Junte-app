@@ -66,7 +66,7 @@ describe("Navegación y consistencia visual", () => {
   });
 
   it("usa el icono de entrada en el tab Eventos y no duplica el botón en Home", () => {
-    expect(tabsSource).toContain('name="ticket-outline"');
+    expect(tabsSource).toContain("TicketStarIcon");
     expect(homeSource).not.toContain('IconSymbol name="calendar"');
     expect(iconSource).toContain('"calendar": "event"');
   });
