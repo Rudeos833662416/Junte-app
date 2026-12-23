@@ -1,3 +1,8 @@
+import Ionicons from "@expo/vector-icons/Ionicons";
+import * as ImageManipulator from "expo-image-manipulator";
+import * as VideoThumbnails from "expo-video-thumbnails";
+import { StoryCropEditor } from "@/components/story-crop-editor";
+import { markStoryViewed, useViewedStoryIds } from "@/lib/viewed-stories";
 import { ScreenContainer } from "@/components/screen-container";
 import { IconSymbol } from "@/components/ui/icon-symbol";
 import { useColors } from "@/hooks/use-colors";
@@ -50,6 +55,7 @@ const MAX_STORY_DURATION_SECONDS = 90;
 const MAX_PREFETCH_IMAGES = 12;
 const STORY_IMAGE_DURATION_MS = 5000;
 const HOLD_TO_PAUSE_MS = 200;
+const toolStyle = { width: 42, height: 42, borderRadius: 21, backgroundColor: "rgba(0,0,0,0.5)", alignItems: "center" as const, justifyContent: "center" as const };
 const TEXT_STORY_BACKGROUNDS = ["#FF6B00", "#1E88E5", "#8E24AA", "#00897B", "#D81B60", "#212121"];
 // Estos valores se guardan en la base de datos (text_font_family); no cambiarlos.
 const TEXT_STORY_FONTS = ["System", "serif", "monospace"];
@@ -165,7 +171,30 @@ function StoryVideo({ uri, muted, paused, trimStart = 0, trimEnd, onReady, onTim
   return <VideoView player={player} style={{ width: "100%", height: "100%" }} contentFit="contain" nativeControls={false} onFirstFrameRender={onReady} />;
 }
 
-function SegmentedStoryRing({ stories, avatarUrl, initial, colors, viewedStoryIds, empty = false, failed = false, uploading = false, size = 60 }: { stories: StoryItem[]; avatarUrl: string | null; initial: string; colors: ReturnType<typeof useColors>; viewedStoryIds: Set<number>; empty?: boolean; failed?: boolean; uploading?: boolean; size?: number }) {
+/** Vista previa circular del Estado actual: foto, fotograma del vídeo o fondo del texto. */
+function StoryThumb({ story, size }: { story: StoryItem; size: number }) {
+  const [frame, setFrame] = useState<string | null>(null);
+  const videoUri = story.media_type === "video" ? story.media_url : null;
+  useEffect(() => {
+    setFrame(null);
+    if (!videoUri) return;
+    let active = true;
+    void VideoThumbnails.getThumbnailAsync(videoUri, { time: Math.round((story.trim_start_sec ?? 0) * 1000) })
+      .then((result) => { if (active) setFrame(result.uri); })
+      .catch(() => undefined);
+    return () => { active = false; };
+  }, [videoUri, story.trim_start_sec]);
+  const circle = { width: size, height: size, borderRadius: size / 2 };
+  const uri = story.media_type === "image" ? story.media_url : frame;
+  if (uri) return <ExpoImage source={{ uri }} style={circle} contentFit="cover" cachePolicy="memory-disk" />;
+  return (
+    <View style={{ ...circle, alignItems: "center", justifyContent: "center", overflow: "hidden", padding: 4, backgroundColor: story.text_background_color ?? "#17120E" }}>
+      <Text numberOfLines={2} style={{ color: "#FFFFFF", fontSize: 9, fontWeight: "700", textAlign: "center" }}>{story.media_type === "video" ? "▶" : story.text_content}</Text>
+    </View>
+  );
+}
+
+function SegmentedStoryRing({ stories, avatarUrl, initial, colors, viewedStoryIds, empty = false, failed = false, uploading = false, size = 60, preview }: { preview?: StoryItem; stories: StoryItem[]; avatarUrl: string | null; initial: string; colors: ReturnType<typeof useColors>; viewedStoryIds: Set<number>; empty?: boolean; failed?: boolean; uploading?: boolean; size?: number }) {
   const strokeWidth = 2.5;
   const radius = (size - strokeWidth) / 2;
   const circumference = 2 * Math.PI * radius;
@@ -187,12 +216,12 @@ function SegmentedStoryRing({ stories, avatarUrl, initial, colors, viewedStoryId
           <Circle key={story.id} cx={size / 2} cy={size / 2} r={radius} fill="transparent" stroke={viewedStoryIds.has(story.id) ? "#9CA3AF" : ringColor} strokeWidth={strokeWidth} strokeDasharray={`${(segment / 360) * circumference} ${circumference}`} strokeLinecap={count > 1 ? "round" : "butt"} transform={`rotate(${index * (360 / count) - 90 + gap / 2} ${size / 2} ${size / 2})`} />
         )) : null}
       </Svg>
-      {avatarUrl ? <ExpoImage source={avatarSource(avatarUrl)} style={{ width: avatarSize, height: avatarSize, borderRadius: avatarSize / 2 }} contentFit="cover" cachePolicy={AVATAR_CACHE_POLICY} /> : <View style={{ width: avatarSize, height: avatarSize, borderRadius: avatarSize / 2, alignItems: "center", justifyContent: "center", backgroundColor: colors.primary }}><Text style={{ color: "#FFFFFF", fontSize: 18, fontWeight: "800" }}>{initial}</Text></View>}
+      {preview ? <StoryThumb story={preview} size={avatarSize} /> : avatarUrl ? <ExpoImage source={avatarSource(avatarUrl)} style={{ width: avatarSize, height: avatarSize, borderRadius: avatarSize / 2 }} contentFit="cover" cachePolicy={AVATAR_CACHE_POLICY} /> : <View style={{ width: avatarSize, height: avatarSize, borderRadius: avatarSize / 2, alignItems: "center", justifyContent: "center", backgroundColor: colors.primary }}><Text style={{ color: "#FFFFFF", fontSize: 18, fontWeight: "800" }}>{initial}</Text></View>}
     </View>
   );
 }
 
-export default function StoriesScreen({ embedded = false, bar = false, requestedUserId: embeddedUserId, requestedStoryId: embeddedStoryId, onViewerClose, onUnseenCountChange }: { embedded?: boolean; bar?: boolean; requestedUserId?: string | null; requestedStoryId?: string | null; onViewerClose?: () => void; onUnseenCountChange?: (count: number) => void }) {
+export default function StoriesScreen({ embedded = false, bar = false, viewerOnly = false, requestedUserId: embeddedUserId, requestedStoryId: embeddedStoryId, onViewerClose, onUnseenCountChange }: { embedded?: boolean; bar?: boolean; viewerOnly?: boolean; requestedUserId?: string | null; requestedStoryId?: string | null; onViewerClose?: () => void; onUnseenCountChange?: (count: number) => void }) {
   const colors = useColors();
   const { user } = useAuth({ autoFetch: true });
   const { userId: routeUserId, storyId: routeStoryId, shareText: routeShareText } = useLocalSearchParams<{ userId?: string; storyId?: string; shareText?: string }>();
@@ -243,13 +272,14 @@ export default function StoriesScreen({ embedded = false, bar = false, requested
   const [isPublishingText, setIsPublishingText] = useState(false);
   const [failedMediaStoryId, setFailedMediaStoryId] = useState<number | null>(null);
   const [caption, setCaption] = useState("");
+  const [isCropping, setIsCropping] = useState(false);
+  const [isEditingImage, setIsEditingImage] = useState(false);
   const storyPrivacy = useStoryPrivacySettings(user?.id);
   const privacySettings = storyPrivacy.settings;
   const [reactionByStory, setReactionByStory] = useState<Record<number, string | null>>({});
-  const [viewedStoryIds, setViewedStoryIds] = useState<Set<number>>(new Set());
+  const viewedStoryIds = useViewedStoryIds(user?.id);
   const viewedStoryIdsRef = useRef(viewedStoryIds);
   viewedStoryIdsRef.current = viewedStoryIds;
-  const viewedHydratedRef = useRef(false);
   const [storyReply, setStoryReply] = useState("");
   const [replyToast, setReplyToast] = useState<string | null>(null);
   const [isStoryMediaLoading, setIsStoryMediaLoading] = useState(false);
@@ -496,37 +526,6 @@ export default function StoriesScreen({ embedded = false, bar = false, requested
       });
   }, [user?.id]);
 
-  // Estados vistos: caché local aislada por usuario + servidor. No se persiste nada hasta hidratar
-  // para no sobrescribir el historial guardado con un conjunto vacío.
-  useEffect(() => {
-    if (!user?.id) return;
-    viewedHydratedRef.current = false;
-    const key = `stories-viewed:${user.id}`;
-    let cancelled = false;
-    void Promise.all([
-      AsyncStorage.getItem(key),
-      supabase.from("story_views").select("story_id").eq("viewer_id", user.id).limit(1000),
-    ]).then(([stored, result]) => {
-      if (cancelled) return;
-      let localIds: number[] = [];
-      try { localIds = stored ? JSON.parse(stored) as number[] : []; } catch { localIds = []; }
-      const serverIds = result.data?.map((row) => row.story_id) ?? [];
-      setViewedStoryIds((current) => new Set([...localIds, ...serverIds, ...current]));
-      viewedHydratedRef.current = true;
-    }).catch(() => {
-      if (!cancelled) viewedHydratedRef.current = true;
-    });
-    return () => { cancelled = true; };
-  }, [user?.id]);
-
-  useEffect(() => {
-    if (!user?.id || !viewedHydratedRef.current) return;
-    const key = `stories-viewed:${user.id}`;
-    const timer = setTimeout(() => {
-      void AsyncStorage.setItem(key, JSON.stringify([...viewedStoryIds].slice(-1000))).catch(() => undefined);
-    }, 400);
-    return () => clearTimeout(timer);
-  }, [user?.id, viewedStoryIds]);
 
   useEffect(() => {
     const onBack = () => {
@@ -750,7 +749,7 @@ export default function StoriesScreen({ embedded = false, bar = false, requested
     // Solo `stories`: las reacciones se leen al abrir "Visto por" y los perfiles se
     // actualizan al volver a la app o con pull-to-refresh (evita recargas por cada cambio ajeno).
     const channel = supabase
-      .channel(`tragos-sociales-stories-${storyUserId}-${bar ? "bar" : "list"}`)
+      .channel(`tragos-sociales-stories-${storyUserId}-${bar ? "bar" : viewerOnly ? "viewer" : "list"}`)
       .on("postgres_changes", { event: "*", schema: "public", table: "stories" }, () => scheduleStoriesRefreshRef.current())
       .subscribe((status) => {
         // Al (re)conectar se pierden los eventos ocurridos sin red: se concilia con una carga.
@@ -821,17 +820,15 @@ export default function StoriesScreen({ embedded = false, bar = false, requested
       }
       const res = await ImagePicker.launchCameraAsync({
         mediaTypes: ["images", "videos"],
-        quality: 0.78,
+        quality: 1,
         videoMaxDuration: MAX_STORY_DURATION_SECONDS,
       });
       if (res.canceled || !res.assets[0]) return;
       const a = res.assets[0];
-      const stagedUri = await stageStoryMediaOrAlert(a.uri, a.type === "video" ? "video" : "image", a.type === "video" ? MAX_STORY_VIDEO_BYTES * 3 : undefined);
-      if (!stagedUri) return;
       if (a.type === "video") {
         const d = a.duration ?? 90_000;
         setVideoEditor({
-          uri: stagedUri,
+          uri: a.uri,
           durationMs: d,
           fileSizeBytes: a.fileSize ?? 0,
           autoTrimBanner: d > MAX_STORY_DURATION_SECONDS * 1000,
@@ -839,7 +836,7 @@ export default function StoriesScreen({ embedded = false, bar = false, requested
         return;
       }
       setSelectedMedia({
-        uri: stagedUri,
+        uri: a.uri,
         mimeType: a.mimeType ?? "image/jpeg",
         type: "image",
         name: a.fileName ?? `story_${Date.now()}.jpg`,
@@ -854,16 +851,14 @@ export default function StoriesScreen({ embedded = false, bar = false, requested
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ["images", "videos"],
         allowsEditing: false,
-        quality: 0.78,
+        quality: 1,
         videoMaxDuration: MAX_STORY_DURATION_SECONDS,
       });
 
       if (!result.canceled && result.assets[0]) {
         const asset = result.assets[0];
         const isVideo = asset.type === "video";
-        const type = isVideo ? "video" : "image";
-        const uri = await stageStoryMediaOrAlert(asset.uri, type, isVideo ? MAX_STORY_VIDEO_BYTES * 3 : undefined);
-        if (!uri) return;
+        const uri = asset.uri;
         if (isVideo) {
           const durationMsSafe = asset.duration ?? 90_000;
           const fileSize = asset.fileSize ?? undefined;
@@ -884,6 +879,23 @@ export default function StoriesScreen({ embedded = false, bar = false, requested
       }
     } catch {
       Alert.alert("Error", "No se pudo seleccionar el archivo multimedia.");
+    }
+  };
+
+  const replaceSelectedImage = (uri: string) =>
+    setSelectedMedia((current) => (current ? { ...current, uri, mimeType: "image/jpeg", name: `story_${Date.now()}.jpg` } : current));
+
+  const rotateSelected = async () => {
+    if (!selectedMedia || isEditingImage) return;
+    setIsEditingImage(true);
+    try {
+      const image = await ImageManipulator.ImageManipulator.manipulate(selectedMedia.uri).rotate(90).renderAsync();
+      const saved = await image.saveAsync({ compress: 0.95, format: ImageManipulator.SaveFormat.JPEG });
+      replaceSelectedImage(saved.uri);
+    } catch {
+      Alert.alert("No se pudo girar", "Vuelve a elegir la imagen e inténtalo de nuevo.");
+    } finally {
+      setIsEditingImage(false);
     }
   };
 
@@ -942,9 +954,14 @@ export default function StoriesScreen({ embedded = false, bar = false, requested
     setOptimisticStories((p) => [tempStory, ...p]);
     setVideoEditor(null);
     try {
+      const stagedUri = await stageStoryMediaOrAlert(media.uri, "video", MAX_STORY_VIDEO_BYTES * 3);
+      if (!stagedUri) {
+        setOptimisticStories((p) => p.filter((s) => s.id !== tempStory.id));
+        return;
+      }
       const job = await enqueue({
         userId: user.id,
-        uri: media.uri,
+        uri: stagedUri,
         mimeType: media.mimeType,
         type: "video",
         caption: result.caption,
@@ -993,9 +1010,14 @@ export default function StoriesScreen({ embedded = false, bar = false, requested
     setSelectedMedia(null);
     setCaption("");
     try {
+      const stagedUri = await stageStoryMediaOrAlert(media.uri, "image");
+      if (!stagedUri) {
+        setOptimisticStories((previous) => previous.filter((item) => item.id !== tempStory.id));
+        return;
+      }
       const job = await enqueue({
         userId: user.id,
-        uri: media.uri,
+        uri: stagedUri,
         mimeType: media.mimeType,
         type: media.type,
         caption: tempStory.caption ?? "",
@@ -1121,7 +1143,7 @@ export default function StoriesScreen({ embedded = false, bar = false, requested
   // ───────────────────────── Vistas, reacciones y respuestas ─────────────────────────
   const recordStoryView = useCallback(async (storyId: number) => {
     if (!user || storyId <= 0) return;
-    setViewedStoryIds((current) => (current.has(storyId) ? current : new Set(current).add(storyId)));
+    markStoryViewed(storyId);
     const { error } = await supabase.from("story_views").insert({ story_id: storyId, viewer_id: user.id });
     if (error && error.code !== "23505") console.warn("Story view unavailable:", error.message);
   }, [user]);
@@ -1528,6 +1550,7 @@ export default function StoriesScreen({ embedded = false, bar = false, requested
         <View style={{ position: "relative" }}>
           <SegmentedStoryRing
             stories={ringGroup.stories}
+            preview={latest}
             avatarUrl={ringGroup.avatarUrl ?? selfAvatarUrl}
             initial={(user?.name?.[0] ?? "Y").toUpperCase()}
             colors={colors}
@@ -1597,12 +1620,12 @@ export default function StoriesScreen({ embedded = false, bar = false, requested
 
   const renderBar = () => {
     const hasRealStories = Boolean(selfGroup?.stories.some((story) => story.id > 0));
-    const caption = failedUpload ? "Reintentar" : activeUpload ? `${Math.round(activeUpload.progress * 100)}%` : "Subir";
+    const caption = failedUpload ? "Reintentar" : activeUpload ? `${Math.round(activeUpload.progress * 100)}%` : undefined;
     return (
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 10, paddingHorizontal: 12, paddingVertical: 8 }}>
         {renderBarItem("self", "Tu historia", (
           <View>
-            <SegmentedStoryRing stories={selfGroup?.stories ?? []} avatarUrl={selfGroup?.avatarUrl ?? selfAvatarUrl} initial={(user?.name?.[0] ?? "Y").toUpperCase()} colors={colors} viewedStoryIds={viewedStoryIds} empty={!hasRealStories} failed={Boolean(failedUpload)} uploading={!hasRealStories} size={64} />
+            <SegmentedStoryRing stories={selfGroup?.stories ?? []} preview={selfGroup?.stories[selfGroup.stories.length - 1]} avatarUrl={selfGroup?.avatarUrl ?? selfAvatarUrl} initial={(user?.name?.[0] ?? "Y").toUpperCase()} colors={colors} viewedStoryIds={viewedStoryIds} empty={!hasRealStories} failed={Boolean(failedUpload)} uploading={!hasRealStories} size={64} />
             <View pointerEvents="none" style={{ position: "absolute", top: -2, right: -6, borderRadius: 10, paddingHorizontal: 6, paddingVertical: 1, backgroundColor: colors.surface }}>
               <Text style={{ fontSize: 10, fontWeight: "700", color: colors.foreground }}>Tú</Text>
             </View>
@@ -1630,11 +1653,17 @@ export default function StoriesScreen({ embedded = false, bar = false, requested
   const footerBottom = isKeyboardVisible ? keyboardHeight + 8 : Math.max(insets.bottom + 10, 20);
   const activeFont = resolveStoryFont(activeStory?.text_font_family);
 
-  const Container = bar ? View : ScreenContainer;
+  // Dentro del compositor o del editor, el selector va anidado (iOS no apila dos Modales hermanos).
+  const privacyModal = (
+    <StoryPrivacySettingsModal userId={user?.id} visible={storyPrivacy.visible} settings={privacySettings} onClose={storyPrivacy.close} onSaved={storyPrivacy.setSettings} />
+  );
+  const privacyRestricted = privacySettings.mode === "friends_except" || privacySettings.mode === "only_share_with";
+
+  const Container = bar || viewerOnly ? View : ScreenContainer;
 
   return (
-    <Container {...(bar ? {} : { className: embedded ? "flex-1" : "px-5 pt-3" })}>
-      {bar ? renderBar() : (
+    <Container {...(bar || viewerOnly ? {} : { className: embedded ? "flex-1" : "px-5 pt-3" })}>
+      {viewerOnly ? null : bar ? renderBar() : (
       <ScrollView contentContainerStyle={{ paddingBottom: embedded ? 32 : 120 }} showsVerticalScrollIndicator={false} refreshControl={<RefreshControl refreshing={isRefreshing} onRefresh={() => void handleRefresh()} tintColor={colors.primary} colors={[colors.primary]} />}>
         <View className="mb-3 flex-row items-start justify-between">
           <View>
@@ -1696,13 +1725,7 @@ export default function StoriesScreen({ embedded = false, bar = false, requested
         </View>
       ) : null}
 
-      <StoryPrivacySettingsModal
-        userId={user?.id}
-        visible={storyPrivacy.visible}
-        settings={privacySettings}
-        onClose={storyPrivacy.close}
-        onSaved={storyPrivacy.setSettings}
-      />
+      {!selectedMedia && !videoEditor ? privacyModal : null}
 
       {/* Hoja para elegir cómo crear un estado */}
       <Modal visible={showComposeSheet} transparent animationType="fade" onRequestClose={() => setShowComposeSheet(false)}>
@@ -1754,7 +1777,7 @@ export default function StoriesScreen({ embedded = false, bar = false, requested
       </Modal>
 
       {/* Compositor de foto */}
-      <Modal visible={Boolean(selectedMedia)} animationType="slide" presentationStyle="fullScreen" onRequestClose={() => setSelectedMedia(null)}>
+      <Modal visible={Boolean(selectedMedia)} animationType="slide" presentationStyle="fullScreen" onRequestClose={() => (isCropping ? setIsCropping(false) : setSelectedMedia(null))}>
         <View style={{ flex: 1, backgroundColor: "#000000" }}>
           <View style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, alignItems: "center", justifyContent: "center" }}>
             {selectedMedia ? <ExpoImage source={{ uri: selectedMedia.uri }} style={{ width: "100%", height: "100%" }} contentFit="contain" cachePolicy="disk" /> : null}
@@ -1763,11 +1786,26 @@ export default function StoriesScreen({ embedded = false, bar = false, requested
           <LinearGradient pointerEvents="none" colors={["rgba(0,0,0,0)", "rgba(0,0,0,0.84)"]} style={{ position: "absolute", bottom: 0, left: 0, right: 0, height: 240 }} />
           <View style={{ zIndex: 10, paddingTop: Math.max(insets.top + 8, 20), paddingHorizontal: 14, flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
             <Pressable onPress={() => setSelectedMedia(null)} accessibilityRole="button" accessibilityLabel="Volver" style={{ width: 42, height: 42, borderRadius: 21, backgroundColor: "rgba(0,0,0,0.5)", alignItems: "center", justifyContent: "center" }}><IconSymbol name="chevron.left" size={24} color="#FFFFFF" /></Pressable>
+            <View style={{ flexDirection: "row", gap: 10 }}>
+              <Pressable onPress={() => void rotateSelected()} disabled={isEditingImage} accessibilityRole="button" accessibilityLabel="Girar imagen" style={toolStyle}>
+                <Ionicons name="refresh-outline" size={22} color="#FFFFFF" />
+              </Pressable>
+              <Pressable onPress={() => setIsCropping(true)} disabled={isEditingImage} accessibilityRole="button" accessibilityLabel="Recortar imagen" style={toolStyle}>
+                <Ionicons name="crop-outline" size={22} color="#FFFFFF" />
+              </Pressable>
+              <Pressable onPress={storyPrivacy.open} accessibilityRole="button" accessibilityLabel={privacyRestricted ? "Privacidad: restringida" : "Privacidad del estado"} style={[toolStyle, privacyRestricted && { backgroundColor: colors.primary }]}>
+                <Ionicons name={privacyRestricted ? "lock-closed" : "lock-open-outline"} size={22} color="#FFFFFF" />
+              </Pressable>
+            </View>
           </View>
           <View style={{ zIndex: 10, marginTop: "auto", paddingHorizontal: 14, paddingBottom: isKeyboardVisible ? keyboardHeight + 12 : Math.max(insets.bottom + 12, 24), paddingTop: 12, flexDirection: "row", alignItems: "center", gap: 10 }}>
-            <TextInput value={caption} onChangeText={setCaption} placeholder="Añade un comentario…" placeholderTextColor="rgba(255,255,255,0.65)" maxLength={200} style={{ flex: 1, minHeight: 48, borderRadius: 24, paddingHorizontal: 18, color: "#FFFFFF", fontSize: 15, backgroundColor: "rgba(28,28,30,0.88)", borderWidth: 1, borderColor: "rgba(255,255,255,0.18)" }} />
+            <TextInput value={caption} onChangeText={setCaption} placeholder="Añade un comentario…" placeholderTextColor="rgba(255,255,255,0.65)" maxLength={200} multiline style={{ maxHeight: 110, paddingVertical: 12, flex: 1, minHeight: 48, borderRadius: 24, paddingHorizontal: 18, color: "#FFFFFF", fontSize: 15, backgroundColor: "rgba(28,28,30,0.88)", borderWidth: 1, borderColor: "rgba(255,255,255,0.18)" }} />
             <Pressable onPress={() => void publishStory()} disabled={isUploading} accessibilityRole="button" accessibilityLabel="Publicar estado" style={{ width: 50, height: 50, borderRadius: 25, alignItems: "center", justifyContent: "center", backgroundColor: colors.primary, opacity: isUploading ? 0.6 : 1 }}><IconSymbol name="paperplane.fill" size={21} color="#FFFFFF" /></Pressable>
           </View>
+          {isCropping && selectedMedia ? (
+            <StoryCropEditor uri={selectedMedia.uri} onCancel={() => setIsCropping(false)} onDone={(uri) => { replaceSelectedImage(uri); setIsCropping(false); }} />
+          ) : null}
+          {selectedMedia ? privacyModal : null}
         </View>
       </Modal>
 
@@ -1948,6 +1986,9 @@ export default function StoriesScreen({ embedded = false, bar = false, requested
 
       {videoEditor ? (
         <StoryVideoEditor
+          onPrivacyPress={storyPrivacy.open}
+          privacyRestricted={privacyRestricted}
+          extraOverlay={privacyModal}
           visible
           uri={videoEditor.uri}
           durationMs={videoEditor.durationMs}

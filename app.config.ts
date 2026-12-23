@@ -33,7 +33,7 @@ const config: ExpoConfig = {
   orientation: "portrait",
   icon: "./assets/brand/icon.png",
   scheme: env.scheme,
-  userInterfaceStyle: "automatic",
+  userInterfaceStyle: "automatic", // el tema lo fija ThemeProvider (oscuro por defecto)
   newArchEnabled: true,
   ios: {
     supportsTablet: true,

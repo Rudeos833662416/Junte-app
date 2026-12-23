@@ -1,22 +1,18 @@
-import { Alert, ActivityIndicator, KeyboardAvoidingView, Modal, RefreshControl, ScrollView, Text, TextInput, View, Pressable, Switch, Platform } from "react-native";
+import { Alert, ActivityIndicator, KeyboardAvoidingView, RefreshControl, ScrollView, Text, TextInput, View, Pressable, Platform } from "react-native";
 import { ScreenContainer } from "@/components/screen-container";
 import { useColors } from "@/hooks/use-colors";
 import { useAuth } from "@/hooks/use-auth";
 import { useAppRefresh } from "@/lib/app-refresh";
 import { mapProfileAvatarLoader } from "@/lib/map-profile-avatar-client";
 import { supabase } from "@/lib/supabase";
-import { clearProfileLocation } from "@/lib/location-sharing";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { IconSymbol } from "@/components/ui/icon-symbol";
 import * as Haptics from "expo-haptics";
 import * as ImagePicker from "expo-image-picker";
 import * as ImageManipulator from "expo-image-manipulator";
 import { Image as ExpoImage } from "expo-image";
 import { uploadUriToStorage, verifyPublicStorageUrl } from "@/lib/media-upload";
-import { router, useLocalSearchParams } from "expo-router";
 import { ThoughtBubble, THOUGHT_MAX } from "@/components/thought-bubble";
-import { useThemeContext } from "@/lib/theme-provider";
-import { useKeyboardInset } from "@/hooks/use-keyboard-inset";
 import { AVATAR_CACHE_POLICY, avatarSource } from "@/lib/avatar-cache";
 
 type UploadKind = "avatar" | "cover";
@@ -53,20 +49,8 @@ function getInitials(name: string) {
 
 export default function ProfileScreen() {
   const colors = useColors();
-  const { bottomInset, isKeyboardVisible } = useKeyboardInset();
-  const { colorScheme, setColorScheme } = useThemeContext();
-  // Desde el menú lateral: desplazar hasta Apariencia / Privacidad.
-  const { section, t } = useLocalSearchParams<{ section?: string; t?: string }>();
-  const scrollRef = useRef<ScrollView>(null);
-  const [settingsY, setSettingsY] = useState<number | null>(null);
-  useEffect(() => {
-    if (section === "ajustes" && settingsY !== null) scrollRef.current?.scrollTo({ y: settingsY, animated: true });
-  }, [section, settingsY, t]);
-  const { user, loading: authLoading, logout } = useAuth({ autoFetch: true });
+  const { user, loading: authLoading } = useAuth({ autoFetch: true });
   const { revision } = useAppRefresh();
-  const [locationSharing, setLocationSharing] = useState(true);
-  const [isPublicProfile, setIsPublicProfile] = useState(false);
-  const [discoverableNearby, setDiscoverableNearby] = useState(false);
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
   const [coverUrl, setCoverUrl] = useState<string | null>(null);
   const [uploadState, setUploadState] = useState<UploadState | null>(null);
@@ -79,10 +63,6 @@ export default function ProfileScreen() {
   const [bio, setBio] = useState("");
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [isDeleteModalVisible, setIsDeleteModalVisible] = useState(false);
-  const [deleteConfirmation, setDeleteConfirmation] = useState("");
-  const [deleteError, setDeleteError] = useState<string | null>(null);
-  const [isDeletingAccount, setIsDeletingAccount] = useState(false);
 
   const fetchProfileData = useCallback(async () => {
     if (!user) return;
@@ -90,7 +70,7 @@ export default function ProfileScreen() {
       setLoadError(null);
       const { data: profileData, error: profileError } = await supabase
         .from("profiles")
-        .select("name, bio, avatar_url, cover_url, is_public, discoverable_nearby, location_sharing, last_name_changed_at")
+        .select("name, bio, avatar_url, cover_url, last_name_changed_at")
         .eq("id", user.id)
         .maybeSingle();
       if (!profileError) {
@@ -99,9 +79,6 @@ export default function ProfileScreen() {
         setBio(profileData?.bio?.trim() || "");
         setAvatarUrl(profileData?.avatar_url ?? null);
         setCoverUrl(profileData?.cover_url ?? null);
-        setIsPublicProfile(Boolean(profileData?.is_public));
-        setDiscoverableNearby(Boolean(profileData?.discoverable_nearby));
-        setLocationSharing(profileData?.location_sharing !== false);
       } else {
         const { data: legacyProfile } = await supabase
           .from("profiles")
@@ -113,9 +90,6 @@ export default function ProfileScreen() {
         setBio("");
         setAvatarUrl(legacyProfile?.avatar_url ?? null);
         setCoverUrl(legacyProfile?.cover_url ?? null);
-        setIsPublicProfile(false);
-        setDiscoverableNearby(false);
-        setLocationSharing(true);
       }
     } catch (error) {
       console.error("Error loading profile data:", error);
@@ -274,65 +248,6 @@ export default function ProfileScreen() {
     }
   };
 
-  const updatePrivacySetting = async (
-    field: "is_public" | "discoverable_nearby" | "location_sharing",
-    value: boolean,
-  ) => {
-    if (!user) return;
-    try {
-      const { error } = await supabase.from("profiles").update({ [field]: value } as never).eq("id", user.id);
-      if (error) throw error;
-      if (field === "is_public") setIsPublicProfile(value);
-      if (field === "discoverable_nearby") setDiscoverableNearby(value);
-      if (field === "location_sharing") {
-        setLocationSharing(value);
-        if (!value) await clearProfileLocation(user.id);
-      }
-      if (Platform.OS !== "web") void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    } catch (error) {
-      Alert.alert(
-        "No se pudo guardar",
-        error instanceof Error ? error.message : "Revisa la conexión e inténtalo de nuevo.",
-      );
-    }
-  };
-
-  const handleLogout = () => {
-    Alert.alert("Cerrar sesión", "¿Quieres cerrar la sesión de esta cuenta?", [
-      { text: "Cancelar", style: "cancel" },
-      {
-        text: "Cerrar sesión",
-        style: "destructive",
-        onPress: () => {
-          void logout().catch((error) => {
-            Alert.alert("Error", error instanceof Error ? error.message : "No se pudo cerrar la sesión.");
-          });
-        },
-      },
-    ]);
-  };
-
-  const handleDeleteAccount = async () => {
-    if (!user || isDeletingAccount) return;
-    if (deleteConfirmation.trim().toUpperCase() !== "ELIMINAR") {
-      setDeleteError("Escribe ELIMINAR para confirmar que deseas borrar la cuenta.");
-      return;
-    }
-    try {
-      setIsDeletingAccount(true);
-      setDeleteError(null);
-      const { error } = await supabase.functions.invoke("delete-account");
-      if (error) throw error;
-      await logout();
-      setIsDeleteModalVisible(false);
-      router.replace("/login");
-    } catch {
-      setDeleteError("No se pudo eliminar la cuenta. No se borró nada; revisa tu conexión e inténtalo de nuevo.");
-    } finally {
-      setIsDeletingAccount(false);
-    }
-  };
-
   if (authLoading) {
     return (
       <ScreenContainer className="items-center justify-center p-6">
@@ -352,7 +267,6 @@ export default function ProfileScreen() {
         keyboardVerticalOffset={Platform.OS === "ios" ? 8 : 0}
       >
         <ScrollView
-          ref={scrollRef}
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={{ flexGrow: 1, paddingBottom: 48 }}
           showsVerticalScrollIndicator={false}
@@ -456,9 +370,8 @@ export default function ProfileScreen() {
                 </Text>
               ) : null}
 
-              
 
-              <Text className="mt-1 text-sm text-muted">{email}</Text>
+
 
               <View style={{ marginTop: 12, width: "100%", alignItems: "center", paddingHorizontal: 8 }}>
                 <ThoughtBubble
@@ -484,120 +397,8 @@ export default function ProfileScreen() {
             </View>
           </View>
 
-          <View
-            onLayout={(event) => setSettingsY(event.nativeEvent.layout.y)}
-            className="mb-4 rounded-2xl border p-4"
-            style={{ borderColor: colors.border, backgroundColor: colors.surface }}
-          >
-            <Text className="mb-1 text-base font-bold text-foreground">Apariencia</Text>
-            <Text className="mb-3 text-xs leading-5 text-muted">
-              Elige cómo quieres ver Junta2. Se guarda en este dispositivo.
-            </Text>
-            <View className="mb-5 flex-row gap-2">
-              {(["light", "dark"] as const).map((scheme) => {
-                const selected = colorScheme === scheme;
-                return (
-                  <Pressable
-                    key={scheme}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected }}
-                    accessibilityLabel={scheme === "light" ? "Usar modo claro" : "Usar modo oscuro"}
-                    onPress={() => setColorScheme(scheme)}
-                    style={({ pressed }) => ({
-                      flex: 1,
-                      minHeight: 46,
-                      alignItems: "center",
-                      justifyContent: "center",
-                      borderRadius: 14,
-                      borderWidth: 1,
-                      borderColor: selected ? colors.primary : colors.border,
-                      backgroundColor: selected ? `${colors.primary}18` : colors.background,
-                      opacity: pressed ? 0.78 : 1,
-                    })}
-                  >
-                    <Text style={{ color: selected ? colors.primary : colors.foreground, fontWeight: "800" }}>
-                      {scheme === "light" ? "Claro" : "Oscuro"}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-            <Text className="mb-3 text-base font-bold text-foreground">Privacidad</Text>
-            <View className="mb-3 flex-row items-center justify-between">
-              <Text className="flex-1 text-sm text-foreground">Perfil público</Text>
-              <Switch
-                value={isPublicProfile}
-                onValueChange={() => void updatePrivacySetting("is_public", !isPublicProfile)} accessibilityLabel="Perfil público"
-              />
-            </View>
-            <View className="mb-3 flex-row items-center justify-between">
-              <Text className="flex-1 text-sm text-foreground">Visible cerca</Text>
-              <Switch
-                value={discoverableNearby}
-                onValueChange={() => void updatePrivacySetting("discoverable_nearby", !discoverableNearby)} accessibilityLabel="Visible cerca"
-              />
-            </View>
-            <View className="flex-row items-center justify-between">
-              <Text className="flex-1 text-sm text-foreground">Compartir ubicación</Text>
-              <Switch
-                value={locationSharing}
-                onValueChange={() => void updatePrivacySetting("location_sharing", !locationSharing)} accessibilityLabel="Compartir ubicación"
-              />
-            </View>
-          </View>
-
-          <Pressable
-            onPress={handleLogout}
-            className="mb-6 items-center rounded-2xl border py-3"
-            accessibilityRole="button"
-            accessibilityLabel="Cerrar sesión"
-            style={{ borderColor: colors.error }}
-          >
-            <Text style={{ color: colors.error, fontWeight: "700" }}>Cerrar sesión</Text>
-          </Pressable>
-          <View className="mb-6 rounded-2xl border p-4" style={{ borderColor: `${colors.error}66`, backgroundColor: `${colors.error}0D` }}>
-            <Text className="text-base font-bold text-foreground">Eliminar cuenta</Text>
-            <Text className="mt-1 text-xs leading-5 text-muted">Esta acción es permanente. Se eliminarán tu perfil, amistades, historias, mensajes y notificaciones.</Text>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Eliminar cuenta permanentemente"
-              disabled={isDeletingAccount}
-              onPress={() => { setDeleteError(null); setDeleteConfirmation(""); setIsDeleteModalVisible(true); }}
-              style={({ pressed }) => ({ marginTop: 14, minHeight: 46, alignItems: "center", justifyContent: "center", borderRadius: 12, borderWidth: 1, borderColor: colors.error, opacity: pressed ? 0.78 : 1 })}
-            >
-              <Text style={{ color: colors.error, fontWeight: "800" }}>Eliminar cuenta permanentemente</Text>
-            </Pressable>
-          </View>
         </ScrollView>
       </KeyboardAvoidingView>
-      <Modal visible={isDeleteModalVisible} transparent animationType="fade" onRequestClose={() => { if (!isDeletingAccount) setIsDeleteModalVisible(false); }}>
-        <View style={{ flex: 1, justifyContent: "center", padding: 24, backgroundColor: "rgba(0,0,0,0.62)", paddingBottom: isKeyboardVisible ? bottomInset + 24 : 24 }}>
-          <View className="rounded-3xl p-5" style={{ backgroundColor: colors.surface }}>
-            <Text className="text-xl font-bold text-foreground">¿Eliminar tu cuenta?</Text>
-            <Text className="mt-2 text-sm leading-5 text-muted">No podrás recuperar esta cuenta. Para confirmar, escribe exactamente ELIMINAR.</Text>
-            <TextInput
-              accessibilityLabel="Escribe ELIMINAR para confirmar"
-              value={deleteConfirmation}
-              onChangeText={setDeleteConfirmation}
-              autoCapitalize="characters"
-              editable={!isDeletingAccount}
-              placeholder="ELIMINAR"
-              placeholderTextColor={colors.muted}
-              className="mt-4 rounded-xl border px-4 py-3 text-foreground"
-              style={{ borderColor: colors.border }}
-            />
-            {deleteError ? <Text accessibilityRole="alert" className="mt-3 text-sm" style={{ color: colors.error }}>{deleteError}</Text> : null}
-            <View className="mt-5 flex-row gap-3">
-              <Pressable disabled={isDeletingAccount} onPress={() => setIsDeleteModalVisible(false)} style={{ flex: 1, minHeight: 48, alignItems: "center", justifyContent: "center", borderRadius: 12, borderWidth: 1, borderColor: colors.border }}>
-                <Text className="font-bold text-foreground">Cancelar</Text>
-              </Pressable>
-              <Pressable disabled={isDeletingAccount} onPress={() => void handleDeleteAccount()} style={{ flex: 1, minHeight: 48, alignItems: "center", justifyContent: "center", borderRadius: 12, backgroundColor: colors.error, opacity: isDeletingAccount ? 0.6 : 1 }}>
-                {isDeletingAccount ? <ActivityIndicator color={colors.onPrimary} /> : <Text style={{ color: colors.onPrimary, fontWeight: "800" }}>Eliminar</Text>}
-              </Pressable>
-            </View>
-          </View>
-        </View>
-      </Modal>
     </ScreenContainer>
   );
 }

@@ -6,9 +6,8 @@ import * as Location from "expo-location";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { HapticTab } from "@/components/haptic-tab";
-import Ionicons from "@expo/vector-icons/Ionicons";
-import { TicketStarIcon } from "@/components/ticket-star-icon";
-import { floatingTabBar } from "@/lib/tab-bar";
+import { MapThoughtButton, TabIcon } from "@/components/tab-icons";
+import { floatingTabBar, tabBarTheme } from "@/lib/tab-bar";
 import { useThemeContext } from "@/lib/theme-provider";
 import { useColors } from "@/hooks/use-colors";
 import { useAuth } from "@/hooks/use-auth";
@@ -48,7 +47,7 @@ function LocationConsentPrompt() {
             Junta2 usa tu ubicación mientras activas el mapa o el descubrimiento cercano para mostrar tu posición aproximada y encontrar personas que también eligieron aparecer.
           </Text>
           <Text className="mt-3 text-sm leading-5 text-muted">
-            No mostramos tu dirección exacta. Puedes cambiar esta decisión desde Perfil o desde los ajustes del dispositivo.
+            No mostramos tu dirección exacta. Puedes cambiar esta decisión desde el Menú o desde los ajustes del dispositivo.
           </Text>
           <Pressable onPress={() => void decide(true)} style={({ pressed }) => ({ marginTop: 22, minHeight: 52, alignItems: "center", justifyContent: "center", borderRadius: 16, backgroundColor: colors.primary, opacity: pressed ? 0.82 : 1 })}>
             <Text className="font-bold text-background">Permitir ubicación</Text>
@@ -70,6 +69,7 @@ export default function TabLayout() {
   const { width } = useWindowDimensions();
   const { colorScheme } = useThemeContext();
   const bar = floatingTabBar(width, insets.bottom);
+  const tone = tabBarTheme(colorScheme);
   const swipeRoutes = ["/(tabs)", "/(tabs)/friends", "/(tabs)/map", "/(tabs)/inbox", "/(tabs)/events"] as const;
   const currentTabIndex = Math.max(0, swipeRoutes.findIndex((route) => pathname === route || (route === "/(tabs)" && pathname === "/")));
   const currentTabIndexRef = useRef(currentTabIndex);
@@ -99,8 +99,8 @@ export default function TabLayout() {
     <View style={{ flex: 1 }} {...swipeResponder.panHandlers}>
       <Tabs
       screenOptions={{
-        tabBarActiveTintColor: colors.foreground,
-        tabBarInactiveTintColor: colors.foreground,
+        tabBarActiveTintColor: tone.active,
+        tabBarInactiveTintColor: tone.inactive,
         headerShown: false,
         lazy: true,
         freezeOnBlur: true,
@@ -116,11 +116,15 @@ export default function TabLayout() {
           paddingTop: 5,
           paddingBottom: 5,
           borderRadius: bar.height / 2,
-          borderTopWidth: 0,
-          backgroundColor: colorScheme === "light" ? colors.surface : "#0D0D0D",
+          borderWidth: 1,
+          borderTopWidth: 1,
+          borderColor: tone.border,
+          borderTopColor: tone.border,
+          overflow: "visible",
+          backgroundColor: tone.background,
           elevation: 12,
           shadowColor: "#000",
-          shadowOpacity: 0.25,
+          shadowOpacity: tone.shadowOpacity,
           shadowRadius: 12,
           shadowOffset: { width: 0, height: 4 },
         },
@@ -132,46 +136,42 @@ export default function TabLayout() {
           title: "Inicio",
           // En Inicio el mapa de fondo pasa por detrás de la barra.
           sceneStyle: { paddingBottom: 0 },
-          tabBarIcon: ({ color }) => <Ionicons size={26} name="home-outline" color={color} />,
+          tabBarIcon: ({ color }) => <TabIcon name="home" color={String(color)} />,
         }}
       />
       <Tabs.Screen
         name="friends"
         options={{
           title: "Amigos",
-          tabBarIcon: ({ color }) => <Ionicons size={26} name="people-outline" color={color} />,
+          tabBarIcon: ({ color }) => <TabIcon name="friends" color={String(color)} />,
         }}
       />
       <Tabs.Screen
         name="map"
         options={{
           title: "Mapa",
-          tabBarIcon: () => (
-            <View style={{ width: 38, height: 38, marginTop: -8, borderRadius: 19, alignItems: "center", justifyContent: "center", backgroundColor: colors.primary }}>
-              <Ionicons size={23} name="location-outline" color="#17120E" />
-            </View>
-          ),
+          tabBarIcon: () => <MapThoughtButton color={colors.primary} halo={tone.background} />,
         }}
       />
       <Tabs.Screen
         name="inbox"
         options={{
           title: "Chat",
-          tabBarIcon: ({ color }) => <Ionicons size={26} name="chatbubble-ellipses-outline" color={color} />,
+          tabBarIcon: ({ color }) => <TabIcon name="chat" color={String(color)} />,
         }}
       />
       <Tabs.Screen
         name="activity"
         options={{
           href: null,
-          title: "Actividad",
+          title: "Notificación",
         }}
       />
       <Tabs.Screen
         name="events"
         options={{
           title: "Eventos",
-          tabBarIcon: ({ color }) => <TicketStarIcon color={String(color)} />,
+          tabBarIcon: ({ color }) => <TabIcon name="events" color={String(color)} />,
         }}
       />
       <Tabs.Screen

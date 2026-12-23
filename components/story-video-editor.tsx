@@ -1,3 +1,4 @@
+import Ionicons from "@expo/vector-icons/Ionicons";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -29,6 +30,9 @@ export type StoryVideoEditorResult = {
 };
 
 type Props = {
+  onPrivacyPress?: () => void;
+  privacyRestricted?: boolean;
+  extraOverlay?: React.ReactNode;
   visible: boolean;
   uri: string;
   durationMs: number;
@@ -57,6 +61,9 @@ export function StoryVideoEditor({
   autoTrimBanner = false,
   onCancel,
   onPublish,
+  onPrivacyPress,
+  privacyRestricted = false,
+  extraOverlay,
 }: Props) {
   const insets = useSafeAreaInsets();
   const { keyboardHeight } = useKeyboardInset();
@@ -216,6 +223,11 @@ export function StoryVideoEditor({
             >
               <MaterialIcons name={isMuted ? "volume-off" : "volume-up"} size={22} color="#FFFFFF" />
             </Pressable>
+            {onPrivacyPress ? (
+              <Pressable onPress={onPrivacyPress} accessibilityLabel={privacyRestricted ? "Privacidad: restringida" : "Privacidad del estado"} style={{ padding: 8, borderRadius: 22, backgroundColor: privacyRestricted ? "#FC4C02" : "rgba(255,255,255,0.14)" }}>
+                <Ionicons name={privacyRestricted ? "lock-closed" : "lock-open-outline"} size={22} color="#FFFFFF" />
+              </Pressable>
+            ) : null}
           </View>
         </View>
 
@@ -345,6 +357,7 @@ export function StoryVideoEditor({
           </Pressable>
         </View>
       </View>
+      {extraOverlay}
     </Modal>
   );
 }

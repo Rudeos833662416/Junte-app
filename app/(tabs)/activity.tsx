@@ -130,7 +130,7 @@ export default function ActivityScreen() {
       );
     } catch (error) {
       console.warn("Activity unavailable:", error);
-      setLoadError("No se pudo actualizar la actividad. Conservamos las novedades anteriores; inténtalo de nuevo.");
+      setLoadError("No se pudieron actualizar las notificaciones. Conservamos las novedades anteriores; inténtalo de nuevo.");
     } finally {
       hasLoadedActivitiesOnce.current = true;
       setIsLoading(false);
@@ -216,7 +216,7 @@ export default function ActivityScreen() {
         .eq("recipient_id", user.id);
       if (error) {
         setActivities(previous);
-        Alert.alert("No se pudo borrar", "Ejecuta la migración de actividad y vuelve a intentarlo.");
+        Alert.alert("No se pudo borrar", "Ejecuta la migración de notificaciones y vuelve a intentarlo.");
         return;
       }
     },
@@ -230,7 +230,7 @@ export default function ActivityScreen() {
     const { error } = await supabase.from("activities").delete().eq("recipient_id", user.id);
     if (error) {
       setActivities(previous);
-      Alert.alert("No se pudo limpiar", "Ejecuta la migración de actividad y vuelve a intentarlo.");
+      Alert.alert("No se pudo limpiar", "Ejecuta la migración de notificaciones y vuelve a intentarlo.");
       return;
     }
   }, [activities, user]);
@@ -266,7 +266,7 @@ export default function ActivityScreen() {
       <View className="flex-1">
         <View className="mb-6 flex-row items-start justify-between gap-3">
           <View className="flex-1">
-            <Text className="text-3xl font-bold text-foreground">Actividad</Text>
+            <Text className="text-3xl font-bold text-foreground">Notificación</Text>
             <Text className="text-sm text-muted">
               {activities.length ? subtitle : "Novedades reales de tus amigos"}
             </Text>
@@ -275,7 +275,7 @@ export default function ActivityScreen() {
             <Pressable
               onPress={() => void clearActivities()}
               accessibilityRole="button"
-              accessibilityLabel="Limpiar toda la actividad"
+              accessibilityLabel="Limpiar todas las notificaciones"
               style={({ pressed }) => ({
                 minHeight: 38,
                 borderRadius: 12,
@@ -297,17 +297,17 @@ export default function ActivityScreen() {
         {loadError ? (
           <View className="mb-3 rounded-2xl border p-3" style={{ borderColor: `${colors.error}66`, backgroundColor: `${colors.error}12` }}>
             <Text className="text-sm text-foreground">{loadError}</Text>
-            <Pressable onPress={() => void handleRefresh()} accessibilityRole="button" accessibilityLabel="Reintentar cargar actividad" style={{ minHeight: 44, justifyContent: "center" }}>
+            <Pressable onPress={() => void handleRefresh()} accessibilityRole="button" accessibilityLabel="Reintentar cargar notificaciones" style={{ minHeight: 44, justifyContent: "center" }}>
               <Text className="font-bold" style={{ color: colors.primary }}>Reintentar</Text>
             </Pressable>
           </View>
         ) : null}
         {isLoading ? (
-          <View accessibilityLabel="Cargando actividad" className="gap-3"><View className="h-24 rounded-2xl" style={{ backgroundColor: `${colors.border}55` }} /><View className="h-24 rounded-2xl" style={{ backgroundColor: `${colors.border}55` }} /><View className="h-24 rounded-2xl" style={{ backgroundColor: `${colors.border}55` }} /></View>
+          <View accessibilityLabel="Cargando notificaciones" className="gap-3"><View className="h-24 rounded-2xl" style={{ backgroundColor: `${colors.border}55` }} /><View className="h-24 rounded-2xl" style={{ backgroundColor: `${colors.border}55` }} /><View className="h-24 rounded-2xl" style={{ backgroundColor: `${colors.border}55` }} /></View>
         ) : activities.length === 0 ? (
           <View className="flex-1 items-center justify-center">
             <IconSymbol name="bell.fill" size={38} color={colors.muted} />
-            <Text className="mt-4 mb-2 text-lg font-semibold text-foreground">Sin actividad</Text>
+            <Text className="mt-4 mb-2 text-lg font-semibold text-foreground">Sin notificaciones</Text>
             <Text className="text-center text-sm text-muted">
               Aquí aparecerán los check-ins y check-outs reales de tus amigos.
             </Text>
@@ -337,7 +337,7 @@ export default function ActivityScreen() {
                   <Pressable
                     onPress={() => void markActivityAsRead(item.id)}
                     accessibilityRole="button"
-                    accessibilityLabel={`${item.read_at ? "Actividad leída" : "Actividad no leída"}: ${item.message}`}
+                    accessibilityLabel={`${item.read_at ? "Notificación leída" : "Notificación no leída"}: ${item.message}`}
                     className="mb-3 rounded-2xl border p-4"
                     style={{
                       backgroundColor: item.read_at ? `${colors.success}0D` : `${colors.error}0D`,

@@ -9,16 +9,9 @@ import { supabase } from "@/lib/supabase";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { IconSymbol } from "@/components/ui/icon-symbol";
 import { Image as ExpoImage } from "expo-image";
-import MessagesInboxScreen from "@/app/messages";
 import StoriesScreen from "@/app/(tabs)/stories";
-import { type StoryItem } from "@/lib/stories-store";
+import { useViewedStoryIds } from "@/lib/viewed-stories";
 import { AVATAR_CACHE_POLICY, avatarSource } from "@/lib/avatar-cache";
-import {
-  getCachedInbox,
-  getUnreadConversationsCount,
-  hydrateChatStore,
-  subscribeInbox,
-} from "@/lib/chat-store";
 
 type Friend = {
   id: string;
@@ -28,8 +21,7 @@ type Friend = {
   checkInTime?: string;
   avatar: string;
   avatarUrl: string | null;
-  hasActiveStory: boolean;
-  hasStory: boolean;
+  storyIds: number[];
 };
 
 type FriendshipRow = { id: number; user_id: string; friend_id: string; status: string; request_message?: string | null };
@@ -56,6 +48,7 @@ export default function FriendsScreen() {
   const { user } = useAuth({ autoFetch: true });
   const { subTab: routeSubTab, userId: routeStoryUserId, storyId: routeStoryId } = useLocalSearchParams<{ subTab?: string; userId?: string; storyId?: string }>();
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const viewedStoryIds = useViewedStoryIds(user?.id);
   const [searchQuery, setSearchQuery] = useState("");
   const [friends, setFriends] = useState<Friend[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -66,17 +59,15 @@ export default function FriendsScreen() {
   const [isLoadingNearby, setIsLoadingNearby] = useState(false);
   const [nearbyError, setNearbyError] = useState<string | null>(null);
   const [pendingRequests, setPendingRequests] = useState<PendingRequest[]>([]);
-  const [unreadChatCount, setUnreadChatCount] = useState(0);
-  const [unseenStoryCount, setUnseenStoryCount] = useState(0);
   const [requestsError, setRequestsError] = useState<string | null>(null);
   const [respondingRequestId, setRespondingRequestId] = useState<number | null>(null);
-  const [activeSubTab, setActiveSubTab] = useState<"friends" | "requests" | "chat" | "stories">("friends");
+  const [activeSubTab, setActiveSubTab] = useState<"friends" | "requests">("friends");
   const tabMotion = useRef(new Animated.Value(1)).current;
   const tabIndicator = useRef(new Animated.Value(0)).current;
   const [tabBarWidth, setTabBarWidth] = useState(0);
   const [storyViewerUserId, setStoryViewerUserId] = useState<string | null>(null);
   const [storyViewerStoryId, setStoryViewerStoryId] = useState<string | null>(null);
-  const tabIndex = ["friends", "requests", "chat", "stories"].indexOf(activeSubTab);
+  const tabIndex = ["friends", "requests"].indexOf(activeSubTab);
   useEffect(() => {
     tabMotion.setValue(0.96);
     const animation = Animated.parallel([
@@ -98,8 +89,12 @@ export default function FriendsScreen() {
   }, []);
 
   useEffect(() => {
+    // Enlaces antiguos (notificaciones) que apuntaban a las pestañas retiradas.
+    if (routeSubTab === "chat") {
+      router.replace("/(tabs)/inbox");
+      return;
+    }
     if (routeSubTab !== "stories") return;
-    setActiveSubTab("stories");
     setStoryViewerUserId(typeof routeStoryUserId === "string" ? routeStoryUserId : null);
     setStoryViewerStoryId(typeof routeStoryId === "string" ? routeStoryId : null);
   }, [routeStoryId, routeStoryUserId, routeSubTab]);
@@ -111,7 +106,7 @@ export default function FriendsScreen() {
       setNearbyError(null);
       const permission = await Location.getForegroundPermissionsAsync();
       if (permission.status !== Location.PermissionStatus.GRANTED) {
-        setNearbyError("Activa la ubicación desde Perfil para descubrir personas cercanas.");
+        setNearbyError("Activa la ubicación desde el Menú para descubrir personas cercanas.");
         return;
       }
       const current = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
@@ -213,11 +208,10 @@ export default function FriendsScreen() {
       );
       if (friendIds.length === 0) {
         setFriends([]);
-        setUnseenStoryCount(0);
         return;
       }
 
-      const [{ data: profiles, error: profilesError }, { data: checkins, error: checkinsError }, { data: stories }, { data: viewedStories }] =
+      const [{ data: profiles, error: profilesError }, { data: checkins, error: checkinsError }, { data: stories }] =
         await Promise.all([
           supabase.rpc("get_visible_profiles", { p_ids: friendIds }),
           supabase
@@ -229,24 +223,19 @@ export default function FriendsScreen() {
             .limit(300),
           supabase
             .from("stories")
-            .select("id, user_id, media_url, media_type, audio_url, audio_name, music_title, caption, visibility, privacy, created_at, expires_at, text_content, text_background_color, text_font_family, trim_start_sec, trim_end_sec")
+            .select("id, user_id")
             .in("user_id", friendIds)
             .gt("expires_at", new Date().toISOString())
             .order("created_at", { ascending: false })
             .limit(300),
-          supabase.from("story_views").select("story_id").eq("viewer_id", user.id).limit(500),
         ]);
       if (profilesError) throw profilesError;
       if (checkinsError) throw checkinsError;
 
       const checkinByUser = new Map<string, CheckinRow>();
-      const storyRows = (stories ?? []) as StoryItem[];
-      const viewedStoryIds = new Set(((viewedStories ?? []) as { story_id: number }[]).map((row) => row.story_id));
-      const storyUserIds = new Set(storyRows.map((story) => story.user_id));
-      const unseenStoryUserIds = new Set(
-        storyRows.filter((story) => !viewedStoryIds.has(story.id)).map((story) => story.user_id),
-      );
-      setUnseenStoryCount(unseenStoryUserIds.size);
+      const storyRows = (stories ?? []) as { id: number; user_id: string }[];
+      const storyIdsByUser = new Map<string, number[]>();
+      for (const story of storyRows) storyIdsByUser.set(story.user_id, [...(storyIdsByUser.get(story.user_id) ?? []), story.id]);
       for (const checkin of (checkins ?? []) as CheckinRow[]) {
         if (!checkinByUser.has(checkin.user_id)) checkinByUser.set(checkin.user_id, checkin);
       }
@@ -264,8 +253,7 @@ export default function FriendsScreen() {
               checkInTime: checkin ? formatDate(checkin.created_at) : undefined,
               avatar: getInitials(name),
               avatarUrl: profile.avatar_url ?? null,
-              hasActiveStory: unseenStoryUserIds.has(profile.id),
-              hasStory: storyUserIds.has(profile.id),
+              storyIds: storyIdsByUser.get(profile.id) ?? [],
             } satisfies Friend;
           })
           .filter((friend) => friend.name.length > 0),
@@ -279,43 +267,11 @@ export default function FriendsScreen() {
     }
   }, [user]);
 
-  const fetchUnreadChatCount = useCallback(async () => {
-    if (!user) {
-      setUnreadChatCount(0);
-      return;
-    }
-    const local = getUnreadConversationsCount();
-    if (getCachedInbox().length > 0) setUnreadChatCount(local);
-    const { data, error } = await supabase.rpc("get_unread_summary");
-    if (error) return;
-    const summary = Array.isArray(data) ? data[0] : data;
-    setUnreadChatCount(Number(summary?.unread_conversations ?? 0));
-  }, [user]);
-
-  useEffect(() => {
-    if (!user?.id) return;
-    void hydrateChatStore(user.id).then(() => {
-      setUnreadChatCount(getUnreadConversationsCount());
-    });
-    return subscribeInbox(() => {
-      setUnreadChatCount(getUnreadConversationsCount());
-    });
-  }, [user?.id]);
-
-  useFocusEffect(
-    useCallback(() => {
-      void fetchUnreadChatCount();
-      setUnreadChatCount(getUnreadConversationsCount());
-    }, [fetchUnreadChatCount]),
-  );
-
   useEffect(() => {
     void fetchFriends();
     void fetchPendingRequests();
-    void fetchUnreadChatCount();
     let friendsTimer: ReturnType<typeof setTimeout> | null = null;
     let requestsTimer: ReturnType<typeof setTimeout> | null = null;
-    let unreadTimer: ReturnType<typeof setTimeout> | null = null;
     const scheduleFriends = () => {
       if (friendsTimer) clearTimeout(friendsTimer);
       friendsTimer = setTimeout(() => {
@@ -330,13 +286,6 @@ export default function FriendsScreen() {
         void fetchPendingRequests();
       }, 400);
     };
-    const scheduleUnread = () => {
-      if (unreadTimer) clearTimeout(unreadTimer);
-      unreadTimer = setTimeout(() => {
-        unreadTimer = null;
-        void fetchUnreadChatCount();
-      }, 250);
-    };
     const channel = supabase
       .channel("sky-night-friends-checkins")
       .on("postgres_changes", { event: "*", schema: "public", table: "checkins" }, scheduleFriends)
@@ -345,20 +294,13 @@ export default function FriendsScreen() {
         scheduleRequests();
       })
       .on("postgres_changes", { event: "*", schema: "public", table: "stories" }, scheduleFriends)
-      .on("postgres_changes", { event: "*", schema: "public", table: "direct_messages", filter: `recipient_id=eq.${user?.id ?? ""}` }, scheduleUnread)
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "story_views", filter: `viewer_id=eq.${user?.id ?? ""}` },
-        scheduleFriends,
-      )
       .subscribe();
     return () => {
       if (friendsTimer) clearTimeout(friendsTimer);
       if (requestsTimer) clearTimeout(requestsTimer);
-      if (unreadTimer) clearTimeout(unreadTimer);
       void supabase.removeChannel(channel);
     };
-  }, [fetchFriends, fetchPendingRequests, fetchUnreadChatCount, user?.id]);
+  }, [fetchFriends, fetchPendingRequests, user?.id]);
 
   const filteredFriends = useMemo(
     () => friends.filter((friend) => friend.name.toLowerCase().includes(searchQuery.toLowerCase())),
@@ -386,18 +328,10 @@ export default function FriendsScreen() {
   const friendsInBars = friends.filter((friend) => friend.status === "in_bar").length;
   const sectionHeading = activeSubTab === "requests"
     ? "Solicitudes"
-    : activeSubTab === "chat"
-      ? "Chat"
-      : activeSubTab === "stories"
-        ? "Estados"
-        : "Amigos";
+    : "Amigos";
   const sectionSubtitle = activeSubTab === "requests"
     ? pendingRequests.length > 0 ? `${pendingRequests.length} solicitudes pendientes` : "No tienes solicitudes pendientes"
-    : activeSubTab === "chat"
-      ? "Tus conversaciones recientes"
-      : activeSubTab === "stories"
-        ? "Actualizaciones recientes de tus amigos"
-        : isLoading
+    : isLoading
           ? "Cargando tus conexiones…"
           : friendsInBars > 0
             ? `${friendsInBars} amigos en bares`
@@ -405,18 +339,17 @@ export default function FriendsScreen() {
 
   const handleRefresh = useCallback(async () => {
     setIsRefreshing(true);
-    try { await Promise.all([fetchFriends(), fetchPendingRequests(), fetchUnreadChatCount()]); } finally { setIsRefreshing(false); }
-  }, [fetchFriends, fetchPendingRequests, fetchUnreadChatCount]);
+    try { await Promise.all([fetchFriends(), fetchPendingRequests()]); } finally { setIsRefreshing(false); }
+  }, [fetchFriends, fetchPendingRequests]);
 
   const renderFriendCard = ({ item: friend }: { item: Friend }) => {
     const isInBar = friend.status === "in_bar";
+    const hasStory = friend.storyIds.length > 0;
+    const hasUnseen = friend.storyIds.some((id) => !viewedStoryIds.has(id));
     const openFriendStory = () => {
-      if (!friend.hasStory) return;
-      setFriends((current) =>
-        current.map((entry) => (entry.id === friend.id ? { ...entry, hasActiveStory: false } : entry)),
-      );
+      if (!hasStory) return;
+      setStoryViewerStoryId(null);
       setStoryViewerUserId(friend.id);
-      setActiveSubTab("stories");
     };
     return (
       <Pressable onPress={() => router.push(`/profile/${friend.id}`)} style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}>
@@ -425,8 +358,8 @@ export default function FriendsScreen() {
           style={{ backgroundColor: colors.surface, borderColor: colors.border }}
         >
           <TouchableOpacity
-            activeOpacity={friend.hasStory ? 0.8 : 1}
-            disabled={!friend.hasStory}
+            activeOpacity={hasStory ? 0.8 : 1}
+            disabled={!hasStory}
             hitSlop={8}
             onPress={(event) => {
               event.stopPropagation();
@@ -437,11 +370,7 @@ export default function FriendsScreen() {
               height: 70,
               borderRadius: 35,
               borderWidth: 3,
-              borderColor: friend.hasStory
-                ? friend.hasActiveStory
-                  ? colors.success
-                  : colors.border
-                : "transparent",
+              borderColor: hasStory ? (hasUnseen ? colors.primary : colors.border) : "transparent",
               alignItems: "center",
               justifyContent: "center",
             }}
@@ -538,22 +467,21 @@ export default function FriendsScreen() {
             <Text className="text-sm text-muted">{sectionSubtitle}</Text>
           </View>
 
-          {/* Contratos UX: accessibilityLabel="Abrir chat", accessibilityLabel="Abrir Estados", friendsSection === "friends" */}
           <View onLayout={(event) => setTabBarWidth(event.nativeEvent.layout.width)} className="mb-4 flex-row rounded-xl border p-1" style={{ borderColor: colors.border, backgroundColor: colors.surface, position: "relative" }}>
-            <Animated.View pointerEvents="none" style={{ position: "absolute", bottom: 3, left: "1.5%", width: tabBarWidth > 0 ? tabBarWidth / 4 - 4 : 0, height: 3, borderRadius: 2, backgroundColor: colors.primary, transform: [{ translateX: tabIndicator.interpolate({ inputRange: [0, 1, 2, 3], outputRange: [0, Math.max(0, tabBarWidth / 4), Math.max(0, tabBarWidth / 2), Math.max(0, (tabBarWidth * 3) / 4)] }) }] }} />
-            {(["friends", "requests", "chat", "stories"] as const).map((section) => (
+            <Animated.View pointerEvents="none" style={{ position: "absolute", bottom: 3, left: "1.5%", width: tabBarWidth > 0 ? tabBarWidth / 2 - 4 : 0, height: 3, borderRadius: 2, backgroundColor: colors.primary, transform: [{ translateX: tabIndicator.interpolate({ inputRange: [0, 1, 2, 3], outputRange: [0, Math.max(0, tabBarWidth / 4), Math.max(0, tabBarWidth / 2), Math.max(0, (tabBarWidth * 3) / 4)] }) }] }} />
+            {(["friends", "requests"] as const).map((section) => (
               <Pressable
                 key={section}
                 onPress={() => setActiveSubTab(section)}
                 accessibilityRole="tab"
                 accessibilityState={{ selected: activeSubTab === section }}
-                accessibilityLabel={section === "friends" ? "Ver mis amigos" : section === "requests" ? `Ver solicitudes${pendingRequests.length ? `, ${pendingRequests.length} pendientes` : ""}` : section === "chat" ? "Abrir chat" : "Abrir Estados"}
-                style={{ flex: section === "requests" ? 1.28 : 0.9, minHeight: 44, alignItems: "center", justifyContent: "center", borderRadius: 9, paddingHorizontal: 3, paddingVertical: 9, backgroundColor: "transparent", position: "relative" }}
+                accessibilityLabel={section === "friends" ? "Ver mis amigos" : `Ver solicitudes${pendingRequests.length ? `, ${pendingRequests.length} pendientes` : ""}`}
+                style={{ flex: 1, minHeight: 44, alignItems: "center", justifyContent: "center", borderRadius: 9, paddingHorizontal: 3, paddingVertical: 9, backgroundColor: "transparent", position: "relative" }}
               >
                 <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.82} style={{ color: activeSubTab === section ? colors.primary : colors.foreground, fontSize: 12.5, fontWeight: activeSubTab === section ? "800" : "600" }}>
-                  {section === "friends" ? "Amigos" : section === "requests" ? "Solicitudes" : section === "chat" ? "Chat" : "Estados"}
+                  {section === "friends" ? "Amigos" : "Solicitudes"}
                 </Text>
-                {(section === "requests" ? pendingRequests.length : section === "chat" ? unreadChatCount : section === "stories" ? unseenStoryCount : 0) > 0 ? (
+                {section === "requests" && pendingRequests.length > 0 ? (
                   <View
                     pointerEvents="none"
                     style={{
@@ -572,7 +500,7 @@ export default function FriendsScreen() {
                     }}
                   >
                     <Text style={{ color: colors.onPrimary, fontSize: 10, fontWeight: "900", lineHeight: 12 }}>
-                      {Math.min(99, section === "requests" ? pendingRequests.length : section === "chat" ? unreadChatCount : unseenStoryCount)}
+                      {Math.min(99, pendingRequests.length)}
                     </Text>
                   </View>
                 ) : null}
@@ -762,20 +690,13 @@ export default function FriendsScreen() {
           )}
           </View>
 
-          <View style={{ flex: 1, display: activeSubTab === "chat" ? "flex" : "none" }}>
-            <MessagesInboxScreen embedded />
-          </View>
-          <View style={{ flex: 1, display: activeSubTab === "stories" ? "flex" : "none" }}>
-            <StoriesScreen
-              embedded
-              requestedUserId={storyViewerUserId}
-              requestedStoryId={storyViewerStoryId}
-              onViewerClose={handleStoryViewerClose}
-              onUnseenCountChange={setUnseenStoryCount}
-            />
-          </View>
           </Animated.View>
         </View>
+
+        {/* Solo el visor, para abrir el Estado al tocar el anillo de un avatar. */}
+        {storyViewerUserId ? (
+          <StoriesScreen embedded viewerOnly requestedUserId={storyViewerUserId} requestedStoryId={storyViewerStoryId} onViewerClose={handleStoryViewerClose} />
+        ) : null}
 
         {activeSubTab === "friends" ? (
           <View pointerEvents="box-none" style={{ position: "absolute", right: 16, bottom: 18, alignItems: "center", gap: 6 }}>

@@ -34,7 +34,7 @@ describe("Correcciones críticas solicitadas", () => {
     expect(home).not.toContain("Ubicación automática");
     expect(tabs).toContain('title: "Inicio"');
     expect(tabs).toContain('title: "Eventos"');
-    expect(tabs).toContain("TicketStarIcon");
+    expect(tabs).toContain('name="events"');
   });
 
   it("usa el estado Brindis activo y filas compactas en Amigos", () => {

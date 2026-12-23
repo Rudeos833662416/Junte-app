@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-const profile = readFileSync("app/(tabs)/profile.tsx", "utf8");
+const profile = readFileSync("components/side-menu.tsx", "utf8");
 const functionSource = readFileSync("supabase/functions/delete-account/index.ts", "utf8");
 
 describe("contrato de eliminación de cuenta", () => {

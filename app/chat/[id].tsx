@@ -382,6 +382,26 @@ export default function ChatScreen() {
         const local = cached.find((m) => m.id === row.id);
         return local ? { ...local, ...row, pending: false } : { ...row, pending: false };
       });
+      // Los recibos antiguos pueden quedar fuera del delta por fecha: se consultan aparte.
+      const awaiting = cached.filter((m) => m.sender_id === user.id && !m.read_at && !m.pending).slice(0, 50);
+      if (awaiting.length > 0) {
+        void supabase
+          .from("direct_messages")
+          .select("id, read_at, delivered_at")
+          .in("id", awaiting.map((m) => m.id))
+          .then(({ data: receipts }) => {
+            if (!receipts?.length) return;
+            const byId = new Map(receipts.map((row) => [row.id, row]));
+            setMessages((current) => {
+              const next = current.map((m) => {
+                const receipt = byId.get(m.id);
+                return receipt ? { ...m, delivered_at: receipt.delivered_at ?? m.delivered_at, read_at: receipt.read_at ?? m.read_at } : m;
+              });
+              setCachedConversation(otherId, next);
+              return next;
+            });
+          });
+      }
       const withReplies = confirmed.map((msg) => {
         if (!msg.reply_to_message_id || msg.reply_to_body) return msg;
         const parent = confirmed.find((m) => m.id === msg.reply_to_message_id) || cached.find((m) => m.id === msg.reply_to_message_id);
@@ -414,7 +434,7 @@ export default function ChatScreen() {
           next = [...next.filter((m) => !m.pending), ...pending].sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
           if (hasCache && next.length === current.length && next.every((msg, idx) => {
             const prev = current[idx];
-            return prev && prev.id === msg.id && prev.read_at === msg.read_at && prev.body === msg.body && prev.deleted_at === msg.deleted_at && prev.edited_at === msg.edited_at && JSON.stringify(prev.reactions ?? {}) === JSON.stringify(msg.reactions ?? {});
+            return prev && prev.id === msg.id && prev.read_at === msg.read_at && prev.delivered_at === msg.delivered_at && prev.body === msg.body && prev.deleted_at === msg.deleted_at && prev.edited_at === msg.edited_at && JSON.stringify(prev.reactions ?? {}) === JSON.stringify(msg.reactions ?? {});
           })) return current;
           setCachedConversation(otherId, next);
           return next;

@@ -244,7 +244,6 @@ export default function HomeScreen() {
 
       const isExpoGo = Constants.appOwnership === "expo";
       if (Platform.OS !== "web" && !isExpoGo) await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      Alert.alert("Brindis activo", "Tu brindis quedó registrado y se mostrará según la audiencia elegida.");
     } catch (err) {
       Alert.alert("Error", err instanceof Error ? err.message : "No se pudo brindar.");
     } finally {
@@ -261,7 +260,6 @@ export default function HomeScreen() {
         : { error: null };
       if (error) throw error;
       setActiveCheckin(null);
-      Alert.alert("Brindis terminado", "Tus amigos verán que terminaste tu visita.");
     } catch (err) {
       Alert.alert("Error", err instanceof Error ? err.message : "No se pudo terminar el brindis.");
     } finally {
@@ -337,7 +335,7 @@ export default function HomeScreen() {
                 router.push("/(tabs)/activity");
               }}
               accessibilityRole="button"
-              accessibilityLabel="Abrir Actividad"
+              accessibilityLabel="Abrir Notificación"
               hitSlop={8}
               style={({ pressed }) => ({
                 position: "absolute",

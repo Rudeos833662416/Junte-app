@@ -189,7 +189,7 @@ export async function ensureAndroidNotificationChannel() {
   if (Platform.OS !== "android") return;
   try {
     await Notifications.setNotificationChannelAsync(PUSH_CHANNEL_ID, {
-      name: "Actividad de amigos",
+      name: "Notificación de amigos",
       importance: Notifications.AndroidImportance.MAX,
       vibrationPattern: [0, 250, 120, 250],
       lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,

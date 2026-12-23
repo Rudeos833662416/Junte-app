@@ -45,15 +45,14 @@ describe("contratos UX transversales", () => {
 			expect(scannerSource).toContain('parsed.protocol === "socialsip:"');
 		});
 
-		it("organiza Amigos en cuatro destinos y reserva los FAB para la pestaña Amigos", () => {
-			expect(friendsSource).toContain('accessibilityLabel="Abrir chat"');
-			expect(friendsSource).toContain('accessibilityLabel="Abrir Estados"');
+		it("organiza Amigos sin duplicar Chat ni Estados y reserva los FAB para la pestaña Amigos", () => {
+			expect(friendsSource).toContain('(["friends", "requests"] as const)');
+			expect(friendsSource).not.toContain("MessagesInboxScreen");
 			expect(friendsSource).toContain('accessibilityLabel="Ver personas cercanas"');
-			expect(friendsSource).toContain('friendsSection === "friends"');
 			expect(friendsSource).toContain('position: "absolute", right: 16, bottom: 18');
 		});
 
-		it("mantiene Chat y Estados centralizados en Amigos", () => {
+		it("no ofrece Chat desde el perfil público", () => {
 			const profileSource = readFileSync("app/profile/[id].tsx", "utf8");
 			expect(profileSource).not.toContain("markAsRead(profile.id)");
 			expect(profileSource).not.toContain(">Chat</Text>");
@@ -87,7 +86,7 @@ describe("contratos UX transversales", () => {
 	});
 
 	it("no convierte una recarga fallida de Actividad en una lista vacía", () => {
-		expect(activitySource).toContain("No se pudo actualizar la actividad");
+		expect(activitySource).toContain("No se pudieron actualizar las notificaciones");
 		expect(activitySource).toContain("Conservamos las novedades anteriores");
 	});
 

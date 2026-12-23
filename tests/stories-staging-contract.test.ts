@@ -11,10 +11,10 @@ describe("Estados: copia local, validación y duplicados", () => {
   it("copia el archivo elegido a un directorio propio ANTES de encolarlo (galería y cámara)", () => {
     expect(screen).toContain('from "@/lib/story-media-staging"');
     expect(screen).toContain("const stageStoryMediaOrAlert = async");
-    expect(screen).toContain("await stageStoryMediaOrAlert(asset.uri, type");
-    expect(screen).toContain("await stageStoryMediaOrAlert(a.uri,");
-    expect(screen).not.toContain("setVideoEditor({ uri: a.uri,");
-    expect(screen).not.toContain("setSelectedMedia({ uri: a.uri,");
+    // La vista previa abre con la URI local; la copia se hace al publicar, antes de encolar.
+    expect(screen).toContain('await stageStoryMediaOrAlert(media.uri, "image")');
+    expect(screen).toContain('await stageStoryMediaOrAlert(media.uri, "video"');
+    expect(screen.match(/uri: stagedUri,/g)).toHaveLength(2);
   });
 
   it("permite descartar un envío fallido y solo ofrece Reintentar cuando sirve", () => {

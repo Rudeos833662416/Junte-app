@@ -1,4 +1,5 @@
 import "@/global.css";
+import { useChatDeliveryReceipts } from "@/lib/chat-delivery";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Stack, useRouter, useSegments } from "expo-router";
 import { StatusBar } from "expo-status-bar";
@@ -192,6 +193,7 @@ export default function RootLayout() {
 
 function AuthGate() {
   const { user, loading, sessionNetworkError } = useAuth();
+  useChatDeliveryReceipts(user?.id);
   const router = useRouter();
   const segments = useSegments();
   const colors = useColors();
