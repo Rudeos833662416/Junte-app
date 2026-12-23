@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Alert, Modal, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { KeyboardSafeView } from "@/components/keyboard-safe-view";
 import { IconSymbol } from "@/components/ui/icon-symbol";
 import { useColors } from "@/hooks/use-colors";
 import { supabase } from "@/lib/supabase";
@@ -118,6 +119,7 @@ export function StoryPrivacySettingsModal({ userId, visible, settings, onClose, 
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={close}>
+      <KeyboardSafeView modal>
       <Pressable onPress={close} style={{ flex: 1, justifyContent: "center", padding: 20, backgroundColor: "rgba(0,0,0,0.66)" }}>
         <Pressable onPress={(event) => event.stopPropagation()} style={{ maxHeight: "88%", borderRadius: 24, padding: 20, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border }}>
           <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
@@ -213,7 +215,7 @@ export function StoryPrivacySettingsModal({ userId, visible, settings, onClose, 
                   ? `${draft.excludedUserIds.length} amigos excluidos`
                   : `${draft.includedUserIds.length} amigos seleccionados`}
               </Text>
-              <ScrollView style={{ marginTop: 10, maxHeight: 280 }} keyboardShouldPersistTaps="handled">
+              <ScrollView style={{ marginTop: 10, maxHeight: 280, flexShrink: 1 }} keyboardShouldPersistTaps="handled">
                 {friends
                   .filter((friend) => !query.trim() || friend.name.toLowerCase().includes(query.trim().toLowerCase()))
                   .map((friend) => {
@@ -311,6 +313,7 @@ export function StoryPrivacySettingsModal({ userId, visible, settings, onClose, 
           )}
         </Pressable>
       </Pressable>
+      </KeyboardSafeView>
     </Modal>
   );
 }

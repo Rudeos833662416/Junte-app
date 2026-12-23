@@ -3,7 +3,6 @@ import {
   ActivityIndicator,
   Alert,
   FlatList,
-  KeyboardAvoidingView,
   Pressable,
   Text,
   TextInput,
@@ -568,8 +567,7 @@ export default function AdminVenuesScreen() {
   }
 
   return (
-    <ScreenContainer className="p-4">
-      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : "height"}>
+    <ScreenContainer className="p-4" keyboardAware>
         <FlatList
         data={venues}
         keyExtractor={(item) => String(item.id)}
@@ -716,7 +714,6 @@ export default function AdminVenuesScreen() {
           );
         }}
         />
-      </KeyboardAvoidingView>
     </ScreenContainer>
   );
 }

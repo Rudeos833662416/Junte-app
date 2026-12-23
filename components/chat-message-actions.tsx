@@ -1,8 +1,9 @@
 import { useState } from "react";
-import { KeyboardAvoidingView, Modal, Pressable, Text, TextInput, View } from "react-native";
+import { Modal, Pressable, Text, TextInput, View } from "react-native";
 import MaterialIcons from "@expo/vector-icons/MaterialIcons";
 import * as Haptics from "expo-haptics";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { KeyboardSafeView } from "@/components/keyboard-safe-view";
 import type { ChatMessageActionPolicy } from "@/lib/chat-message-actions-policy";
 
 export const CHAT_REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🙏"] as const;
@@ -51,7 +52,7 @@ export function ChatMessageActions({ body, policy, failed, myReaction, colors, o
 
   return (
     <Modal visible transparent statusBarTranslucent navigationBarTranslucent animationType="fade" onRequestClose={step === "menu" ? onClose : () => setStep("menu")}>
-      <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
+      <KeyboardSafeView modal>
         <Pressable accessibilityLabel="Cerrar" style={{ flex: 1, justifyContent: "flex-end", backgroundColor: "rgba(0,0,0,0.5)" }} onPress={onClose}>
           <Pressable
             accessible={false}
@@ -125,7 +126,7 @@ export function ChatMessageActions({ body, policy, failed, myReaction, colors, o
             ) : null}
           </Pressable>
         </Pressable>
-      </KeyboardAvoidingView>
+      </KeyboardSafeView>
     </Modal>
   );
 }

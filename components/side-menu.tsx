@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState, type ComponentProps } from "react";
 import { Alert, Linking, Modal, Pressable, ScrollView, Switch, Text, TextInput, useWindowDimensions, View } from "react-native";
 import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { KeyboardSafeView } from "@/components/keyboard-safe-view";
 import { useAuth } from "@/hooks/use-auth";
 import { useColors } from "@/hooks/use-colors";
 import { clearProfileLocation } from "@/lib/location-sharing";
@@ -158,7 +159,7 @@ export function SideMenu({ visible, onClose }: { visible: boolean; onClose: () =
         <Pressable style={{ flex: 1, backgroundColor: "rgba(0,0,0,0.45)" }} onPress={onClose} accessibilityLabel="Cerrar menú" />
       </View>
       {isConfirmingDelete ? (
-        <View style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, justifyContent: "center", padding: 24, backgroundColor: "rgba(0,0,0,0.62)" }}>
+        <KeyboardSafeView modal gap={24} style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, justifyContent: "center", padding: 24, backgroundColor: "rgba(0,0,0,0.62)" }}>
           <View style={{ borderRadius: 20, padding: 20, backgroundColor: colors.surface }}>
             <Text style={{ fontSize: 18, fontWeight: "800", color: colors.foreground }}>¿Eliminar tu cuenta?</Text>
             <Text style={{ marginTop: 8, fontSize: 13, lineHeight: 19, color: colors.muted }}>Es permanente: se borran tu perfil, amistades, historias, mensajes y notificaciones. Escribe ELIMINAR para confirmar.</Text>
@@ -172,7 +173,7 @@ export function SideMenu({ visible, onClose }: { visible: boolean; onClose: () =
               </Pressable>
             </View>
           </View>
-        </View>
+        </KeyboardSafeView>
       ) : null}
     </Modal>
   );

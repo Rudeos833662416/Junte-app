@@ -2,7 +2,7 @@ import { View, type ViewProps } from "react-native";
 import { SafeAreaView, type Edge } from "react-native-safe-area-context";
 
 import { cn } from "@/lib/utils";
-import { useKeyboardInset } from "@/hooks/use-keyboard-inset";
+import { KeyboardSafeView } from "@/components/keyboard-safe-view";
 
 export interface ScreenContainerProps extends ViewProps {
   /**
@@ -23,7 +23,7 @@ export interface ScreenContainerProps extends ViewProps {
    */
   safeAreaClassName?: string;
   /**
-   * When true, pads the bottom by the live keyboard inset.
+   * Keeps the content above the software keyboard. Required on every screen with a TextInput.
    */
   keyboardAware?: boolean;
 }
@@ -41,7 +41,7 @@ export function ScreenContainer({
   style,
   ...props
 }: ScreenContainerProps) {
-  const { bottomInset, isKeyboardVisible } = useKeyboardInset();
+  const content = <View className={cn("flex-1", className)}>{children}</View>;
   return (
     <View
       className={cn(
@@ -54,12 +54,9 @@ export function ScreenContainer({
       <SafeAreaView
         edges={edges}
         className={cn("flex-1", safeAreaClassName)}
-        style={[
-          style,
-          keyboardAware && isKeyboardVisible ? { paddingBottom: bottomInset } : null,
-        ]}
+        style={style}
       >
-        <View className={cn("flex-1", className)}>{children}</View>
+        {keyboardAware ? <KeyboardSafeView>{content}</KeyboardSafeView> : content}
       </SafeAreaView>
     </View>
   );

@@ -1,5 +1,6 @@
 import { Modal, Pressable, Text, TextInput, View, StyleSheet } from "react-native";
 import { useEffect, useState } from "react";
+import { KeyboardSafeView } from "@/components/keyboard-safe-view";
 import { useColors } from "@/hooks/use-colors";
 
 /** Límite al guardar (DB); la UI no recorta el texto en pantalla. */
@@ -89,6 +90,7 @@ export function ThoughtBubble({
       </Pressable>
 
       <Modal visible={open} transparent animationType="fade" onRequestClose={() => setOpen(false)}>
+        <KeyboardSafeView modal>
         <Pressable style={styles.modalBackdrop} onPress={() => setOpen(false)}>
           <Pressable
             onPress={(e) => e.stopPropagation()}
@@ -160,6 +162,7 @@ export function ThoughtBubble({
             </View>
           </Pressable>
         </Pressable>
+        </KeyboardSafeView>
       </Modal>
     </>
   );

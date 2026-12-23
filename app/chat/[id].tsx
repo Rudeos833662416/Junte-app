@@ -6,16 +6,16 @@ import {
   AppState,
   FlatList,
   Keyboard,
-  KeyboardAvoidingView,
   Linking,
   Modal,
-  Platform,
   Pressable,
   Text,
   TextInput,
   View,
 } from "react-native";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
+import { KeyboardSafeView } from "@/components/keyboard-safe-view";
+import { useKeyboardInset } from "@/hooks/use-keyboard-inset";
 import { ScreenContainer } from "@/components/screen-container";
 import { useAuth } from "@/hooks/use-auth";
 import { useAppRefresh } from "@/lib/app-refresh";
@@ -143,7 +143,7 @@ export default function ChatScreen() {
   const [videoEditor, setVideoEditor] = useState<{ asset: QuickCameraAsset; durationMs: number } | null>(null);
   const chatMedia = useChatMedia();
   const [viewer, setViewer] = useState<{ uri: string; kind: "image" | "video"; trimStartMs?: number | null; trimEndMs?: number | null; muted?: boolean; overlayText?: string | null } | null>(null);
-  const [keyboardHeight, setKeyboardHeight] = useState(0);
+  const { isKeyboardVisible } = useKeyboardInset();
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const [pendingNewBelow, setPendingNewBelow] = useState(0);
   // Se fija al abrir el chat: el separador no salta con cada mensaje nuevo.
@@ -186,23 +186,6 @@ export default function ChatScreen() {
   useEffect(() => {
     void textMutationQueue?.hydrate();
   }, [textMutationQueue]);
-
-  useEffect(() => {
-    const showEvent = Platform.OS === "ios" ? "keyboardWillShow" : "keyboardDidShow";
-    const hideEvent = Platform.OS === "ios" ? "keyboardWillHide" : "keyboardDidHide";
-    const onShow = (e: { endCoordinates?: { height?: number } }) => {
-      setKeyboardHeight(Math.max(0, e.endCoordinates?.height ?? 0));
-    };
-    const onHide = () => {
-      setKeyboardHeight(0);
-    };
-    const showSub = Keyboard.addListener(showEvent, onShow);
-    const hideSub = Keyboard.addListener(hideEvent, onHide);
-    return () => {
-      showSub.remove();
-      hideSub.remove();
-    };
-  }, []);
 
   const markMessageAsRead = useCallback(async () => {
     // Un chat tapado por otra pantalla o con la app en segundo plano no se ha leído.
@@ -884,7 +867,7 @@ export default function ChatScreen() {
 
   return (
     <ScreenContainer className="px-3 pt-2">
-      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : undefined} keyboardVerticalOffset={Platform.OS === "ios" ? 8 : 0}>
+      <KeyboardSafeView>
         <View className="mb-2 flex-row items-center gap-1">
           <Pressable onPress={() => router.back()} hitSlop={8} accessibilityRole="button" accessibilityLabel="Volver" style={{ width: 40, height: 44, alignItems: "center", justifyContent: "center" }}>
             <MaterialIcons name="arrow-back" size={24} color={colors.primary} />
@@ -957,7 +940,7 @@ export default function ChatScreen() {
           </>
         )}
 
-        <View style={{ paddingBottom: Math.max(keyboardHeight > 0 ? 8 : insets.bottom, 8) + (Platform.OS === "android" ? keyboardHeight : 0), paddingTop: 8 }}>
+        <View style={{ paddingBottom: isKeyboardVisible ? 8 : Math.max(insets.bottom, 8), paddingTop: 8 }}>
           {replyTarget ? (
             <View className="mb-2 flex-row items-center gap-2 rounded-2xl px-3 py-1" style={{ backgroundColor: colors.surface }}>
               <View style={{ flex: 1, borderLeftWidth: 3, borderLeftColor: colors.primary, paddingLeft: 8 }}>
@@ -996,7 +979,7 @@ export default function ChatScreen() {
           ) : null}
           {chatMedia.pending ? (
             <Modal visible animationType="slide" onRequestClose={chatMedia.clearPending}>
-              <View style={{ flex: 1, backgroundColor: "#0A0A0A", paddingTop: insets.top + 8, paddingBottom: Math.max(insets.bottom, 8) + (keyboardHeight > 0 ? keyboardHeight : 0) }}>
+              <KeyboardSafeView modal style={{ backgroundColor: "#0A0A0A", paddingTop: insets.top + 8, paddingBottom: isKeyboardVisible ? 0 : Math.max(insets.bottom, 8) }}>
                 <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 14, paddingVertical: 8 }}>
                   <Pressable onPress={chatMedia.clearPending} style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center" }}><MaterialIcons name="close" size={28} color="#FFFFFF" /></Pressable>
                   <Text style={{ color: "#FFFFFF", fontWeight: "700", fontSize: 15 }}>{chatMedia.pending.kind === "video" ? "Enviar vídeo" : "Enviar foto"}</Text>
@@ -1004,7 +987,7 @@ export default function ChatScreen() {
                 </View>
                 <View style={{ flex: 1, justifyContent: "center", alignItems: "center" }}>{chatMedia.pending.kind === "video" ? <JuntaVideoPlayer uri={chatMedia.pending.uri} variant="viewer" loop={true} style={{ width: "100%", height: "100%" }} /> : <Image source={{ uri: chatMedia.pending.uri }} style={{ width: "100%", height: "85%" }} contentFit="contain" cachePolicy="disk" />}</View>
                 <TextInput value={chatMedia.caption} onChangeText={chatMedia.setCaption} placeholder="Añade un comentario…" placeholderTextColor="#9CA3AF" style={{ margin: 16, color: "#FFFFFF", backgroundColor: "rgba(255,255,255,0.12)", borderRadius: 24, paddingHorizontal: 18, paddingVertical: 12, fontSize: 15 }} />
-              </View>
+              </KeyboardSafeView>
             </Modal>
           ) : null}
           <View className="flex-row items-end gap-2">
@@ -1070,7 +1053,7 @@ export default function ChatScreen() {
             </VoiceRecordGestureButton>
           </View>
         </View>
-      </KeyboardAvoidingView>
+      </KeyboardSafeView>
       <Modal visible={attachmentSheetVisible} transparent animationType="slide" onRequestClose={() => setAttachmentSheetVisible(false)}>
         <Pressable onPress={() => setAttachmentSheetVisible(false)} style={{ flex: 1, justifyContent: "flex-end", backgroundColor: "rgba(0,0,0,0.55)" }}>
           <Pressable onPress={(event) => event.stopPropagation()} style={{ padding: 18, paddingBottom: Math.max(insets.bottom, 12) + 8, borderTopLeftRadius: 26, borderTopRightRadius: 26, backgroundColor: colors.surface }}>

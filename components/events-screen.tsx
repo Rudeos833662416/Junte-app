@@ -1,3 +1,4 @@
+import { KeyboardSafeView } from "@/components/keyboard-safe-view";
 import { ScreenContainer } from "@/components/screen-container";
 import { SecureMediaViewer } from "@/components/secure-media-viewer";
 import { ChatMediaViewer } from "@/components/chat-media-viewer";
@@ -33,8 +34,6 @@ import {
   Text,
   TextInput,
   View,
-  Platform,
-  KeyboardAvoidingView,
   Keyboard,
   Linking,
   type ViewToken,
@@ -119,7 +118,7 @@ type FeaturedVenue = {
 export function EventsScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
-  const { keyboardHeight, isKeyboardVisible } = useKeyboardInset();
+  const { isKeyboardVisible } = useKeyboardInset();
   const { user } = useAuth({ autoFetch: true });
   const { postId: requestedPostId, venueId: requestedVenueId } = useLocalSearchParams<{ postId?: string; venueId?: string }>();
   const postId = typeof requestedPostId === "string" ? requestedPostId : undefined;
@@ -898,7 +897,7 @@ export function EventsScreen() {
   }
 
   return (
-    <ScreenContainer className="p-4">
+    <ScreenContainer className="p-4" keyboardAware>
       <View className="mb-3 flex-row items-center justify-between">
         <Text className="text-3xl font-bold text-foreground">Eventos</Text>
         {isAdmin ? (
@@ -1080,11 +1079,7 @@ export function EventsScreen() {
           setReplyTo(null);
         }}
       >
-        <KeyboardAvoidingView
-          style={{ flex: 1, backgroundColor: colors.background }}
-          behavior={Platform.OS === "ios" ? "padding" : undefined}
-          keyboardVerticalOffset={Platform.OS === "ios" ? 12 : 0}
-        >
+        <KeyboardSafeView modal style={{ backgroundColor: colors.background }}>
           <View style={{ flex: 1, paddingHorizontal: 16, paddingTop: insets.top + 16 }}>
             {commentsLoading && comments.length === 0 ? (
               <ActivityIndicator color={colors.primary} style={{ marginTop: 24 }} />
@@ -1221,7 +1216,7 @@ export function EventsScreen() {
                 flexDirection: "row",
                 gap: 8,
                 alignItems: "flex-end",
-                paddingBottom: isKeyboardVisible ? keyboardHeight + 8 : Math.max(insets.bottom, 12),
+                paddingBottom: isKeyboardVisible ? 8 : Math.max(insets.bottom, 12),
                 borderTopWidth: 1,
                 borderTopColor: colors.border,
                 paddingTop: 10,
@@ -1266,7 +1261,7 @@ export function EventsScreen() {
               </Pressable>
             </View>
           </View>
-        </KeyboardAvoidingView>
+        </KeyboardSafeView>
       </Modal>
 
       <SecureMediaViewer uri={fullImage} onClose={() => setFullImage(null)} secure />

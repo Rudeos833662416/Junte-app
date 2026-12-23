@@ -1,4 +1,4 @@
-import { Alert, ActivityIndicator, KeyboardAvoidingView, RefreshControl, ScrollView, Text, TextInput, View, Pressable, Platform } from "react-native";
+import { Alert, ActivityIndicator, RefreshControl, ScrollView, Text, TextInput, View, Pressable, Platform } from "react-native";
 import { ScreenContainer } from "@/components/screen-container";
 import { useColors } from "@/hooks/use-colors";
 import { useAuth } from "@/hooks/use-auth";
@@ -261,11 +261,6 @@ export default function ProfileScreen() {
 
   return (
     <ScreenContainer className="px-5 pt-3" keyboardAware>
-      <KeyboardAvoidingView
-        style={{ flex: 1 }}
-        behavior={Platform.OS === "ios" ? "padding" : "height"}
-        keyboardVerticalOffset={Platform.OS === "ios" ? 8 : 0}
-      >
         <ScrollView
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={{ flexGrow: 1, paddingBottom: 48 }}
@@ -398,7 +393,6 @@ export default function ProfileScreen() {
           </View>
 
         </ScrollView>
-      </KeyboardAvoidingView>
     </ScreenContainer>
   );
 }

@@ -1,4 +1,4 @@
-import { ActivityIndicator, Animated, FlatList, KeyboardAvoidingView, Modal, Platform, Pressable, RefreshControl, Text, TextInput, TouchableOpacity, View } from "react-native";
+import { ActivityIndicator, Animated, FlatList, Modal, Pressable, RefreshControl, Text, TextInput, TouchableOpacity, View } from "react-native";
 import QRCode from "react-native-qrcode-svg";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import * as Location from "expo-location";
@@ -455,12 +455,7 @@ export default function FriendsScreen() {
   };
 
   return (
-    <ScreenContainer className="p-6">
-      <KeyboardAvoidingView
-        style={{ flex: 1 }}
-        behavior={Platform.OS === "ios" ? "padding" : "height"}
-        keyboardVerticalOffset={Platform.OS === "ios" ? 8 : 0}
-      >
+    <ScreenContainer className="p-6" keyboardAware>
         <View className="flex-1">
           <View className="mb-6">
             <Text className="mb-2 text-3xl font-bold text-foreground">{sectionHeading}</Text>
@@ -775,7 +770,6 @@ export default function FriendsScreen() {
             </View>
           </View>
         </Modal>
-      </KeyboardAvoidingView>
     </ScreenContainer>
   );
 }

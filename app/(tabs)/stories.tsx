@@ -1,6 +1,7 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import * as ImageManipulator from "expo-image-manipulator";
 import * as VideoThumbnails from "expo-video-thumbnails";
+import { KeyboardSafeView } from "@/components/keyboard-safe-view";
 import { StoryCropEditor } from "@/components/story-crop-editor";
 import { markStoryViewed, useViewedStoryIds } from "@/lib/viewed-stories";
 import { ScreenContainer } from "@/components/screen-container";
@@ -13,7 +14,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { ActivityIndicator, Alert, Animated, AppState, BackHandler, Easing, Keyboard, Modal, PanResponder, Platform, Pressable, RefreshControl, ScrollView, Text, TextInput, useWindowDimensions, View, type PanResponderGestureState } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useKeyboardInset } from "@/hooks/use-keyboard-inset";
+import { useKeyboardOverlap } from "@/hooks/use-keyboard-inset";
 import { Image as ExpoImage } from "expo-image";
 import { LinearGradient } from "expo-linear-gradient";
 import { useVideoPlayer, VideoView } from "expo-video";
@@ -230,7 +231,7 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
   const shareText = typeof routeShareText === "string" ? routeShareText : undefined;
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { keyboardHeight, isKeyboardVisible } = useKeyboardInset();
+  const { ref: viewerRef, onLayout: onViewerLayout, overlap: viewerOverlap, isKeyboardVisible } = useKeyboardOverlap({ modal: true });
   const { width: screenWidth, height: screenHeight } = useWindowDimensions();
 
   const [groupedStories, setGroupedStories] = useState<GroupedStoryUser[]>(() => getCachedStoryGroups());
@@ -1679,7 +1680,7 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
   const enterTranslateX = enterAnim.interpolate({ inputRange: [0, 1], outputRange: [enterDirRef.current * 48, 0] });
   const enterOpacity = enterAnim.interpolate({ inputRange: [0, 1], outputRange: [0.25, 1] });
   const topBarsOffset = insets.top + 8;
-  const footerBottom = isKeyboardVisible ? keyboardHeight + 8 : Math.max(insets.bottom + 10, 20);
+  const footerBottom = isKeyboardVisible ? viewerOverlap + 8 : Math.max(insets.bottom + 10, 20);
   const activeFont = resolveStoryFont(activeStory?.text_font_family);
 
   // Dentro del compositor o del editor, el selector va anidado (iOS no apila dos Modales hermanos).
@@ -1784,7 +1785,7 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
 
       {/* Creador de estado de texto */}
       <Modal visible={showTextCreator} animationType="fade" presentationStyle="fullScreen" onRequestClose={() => setShowTextCreator(false)}>
-        <View className="flex-1" style={{ backgroundColor: textBackgroundColor, paddingTop: Math.max(insets.top, 16), paddingBottom: isKeyboardVisible ? keyboardHeight + 8 : Math.max(insets.bottom, 16) }}>
+        <KeyboardSafeView modal gap={8} style={{ backgroundColor: textBackgroundColor, paddingTop: Math.max(insets.top, 16), paddingBottom: isKeyboardVisible ? 8 : Math.max(insets.bottom, 16) }}>
           <View className="flex-row items-center justify-between px-5">
             <Pressable onPress={() => setShowTextCreator(false)} accessibilityRole="button" accessibilityLabel="Volver" style={{ minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" }}><IconSymbol name="chevron.left" size={24} color="#FFFFFF" /></Pressable>
             <Pressable onPress={() => setTextFontFamily((current) => TEXT_STORY_FONTS[(TEXT_STORY_FONTS.indexOf(current) + 1) % TEXT_STORY_FONTS.length])} accessibilityRole="button" accessibilityLabel="Cambiar tipografía" style={{ minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center", borderRadius: 22, backgroundColor: "rgba(0,0,0,0.22)" }}><Text style={{ color: "#FFFFFF", fontWeight: "900", fontSize: 18 }}>T</Text></Pressable>
@@ -1802,12 +1803,12 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
               {isPublishingText ? <ActivityIndicator color="#FFFFFF" /> : <IconSymbol name="paperplane.fill" size={22} color="#FFFFFF" />}
             </Pressable>
           </View>
-        </View>
+        </KeyboardSafeView>
       </Modal>
 
       {/* Compositor de foto */}
       <Modal visible={Boolean(selectedMedia)} animationType="slide" presentationStyle="fullScreen" onRequestClose={() => (isCropping ? setIsCropping(false) : setSelectedMedia(null))}>
-        <View style={{ flex: 1, backgroundColor: "#000000" }}>
+        <KeyboardSafeView modal style={{ backgroundColor: "#000000" }}>
           <View style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, alignItems: "center", justifyContent: "center" }}>
             {selectedMedia ? <ExpoImage source={{ uri: selectedMedia.uri }} style={{ width: "100%", height: "100%" }} contentFit="contain" cachePolicy="disk" /> : null}
           </View>
@@ -1827,7 +1828,7 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
               </Pressable>
             </View>
           </View>
-          <View style={{ zIndex: 10, marginTop: "auto", paddingHorizontal: 14, paddingBottom: isKeyboardVisible ? keyboardHeight + 12 : Math.max(insets.bottom + 12, 24), paddingTop: 12, flexDirection: "row", alignItems: "center", gap: 10 }}>
+          <View style={{ zIndex: 10, marginTop: "auto", paddingHorizontal: 14, paddingBottom: isKeyboardVisible ? 12 : Math.max(insets.bottom + 12, 24), paddingTop: 12, flexDirection: "row", alignItems: "center", gap: 10 }}>
             <TextInput value={caption} onChangeText={setCaption} placeholder="Añade un comentario…" placeholderTextColor="rgba(255,255,255,0.65)" maxLength={200} multiline style={{ maxHeight: 110, paddingVertical: 12, flex: 1, minHeight: 48, borderRadius: 24, paddingHorizontal: 18, color: "#FFFFFF", fontSize: 15, backgroundColor: "rgba(28,28,30,0.88)", borderWidth: 1, borderColor: "rgba(255,255,255,0.18)" }} />
             <Pressable onPress={() => void publishStory()} disabled={isUploading} accessibilityRole="button" accessibilityLabel="Publicar estado" style={{ width: 50, height: 50, borderRadius: 25, alignItems: "center", justifyContent: "center", backgroundColor: colors.primary, opacity: isUploading ? 0.6 : 1 }}><IconSymbol name="paperplane.fill" size={21} color="#FFFFFF" /></Pressable>
           </View>
@@ -1835,13 +1836,13 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
             <StoryCropEditor uri={selectedMedia.uri} onCancel={() => setIsCropping(false)} onDone={(uri) => { replaceSelectedImage(uri); setIsCropping(false); }} />
           ) : null}
           {selectedMedia ? privacyModal : null}
-        </View>
+        </KeyboardSafeView>
       </Modal>
 
       {/* Visor inmersivo */}
       <Modal visible={activeGroup !== null && activeStory !== null} animationType="fade" transparent statusBarTranslucent onRequestClose={closeStoryViewer}>
         {activeGroup && activeStory ? (
-          <View style={{ flex: 1 }}>
+          <View ref={viewerRef} onLayout={onViewerLayout} style={{ flex: 1 }}>
             <Animated.View pointerEvents="none" style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: "#000000", opacity: backdropOpacity }} />
             <Animated.View style={{ flex: 1, backgroundColor: "#000000", opacity: enterOpacity, transform: [{ translateY: dragY }, { translateX: enterTranslateX }, { scale: dragScale }] }}>
               {/* Contenido */}

@@ -299,8 +299,8 @@ export default function PublicProfileScreen() {
   const isOutgoingPending = Boolean(isPending && friendship && userId && friendship.user_id === userId);
 
   return (
-    <ScreenContainer className="p-5">
-      <ScrollView contentContainerStyle={{ paddingBottom: 36 }} showsVerticalScrollIndicator={false} refreshControl={<RefreshControl refreshing={isRefreshing} onRefresh={() => void handleRefresh()} tintColor={colors.primary} colors={[colors.primary]} />} >
+    <ScreenContainer className="p-5" keyboardAware>
+      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingBottom: 36 }} showsVerticalScrollIndicator={false} refreshControl={<RefreshControl refreshing={isRefreshing} onRefresh={() => void handleRefresh()} tintColor={colors.primary} colors={[colors.primary]} />} >
         <Pressable
           onPress={() => router.back()}
           accessibilityRole="button"

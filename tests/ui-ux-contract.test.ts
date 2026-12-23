@@ -67,7 +67,7 @@ describe("contratos UX transversales", () => {
 		});
 
 		it("protege login y modales contra teclado y safe areas de iOS", () => {
-			expect(loginSource).toContain("KeyboardAvoidingView");
+			expect(loginSource).toContain("keyboardAware");
 			expect(eventsSource).toContain("useSafeAreaInsets");
 			expect(eventsSource).toContain("insets.top");
 			expect(eventsSource).toContain("insets.bottom");

@@ -15,6 +15,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useVideoPlayer, VideoView } from "expo-video";
 import * as VideoThumbnails from "expo-video-thumbnails";
 import { MaterialIcons } from "@expo/vector-icons";
+import { KeyboardSafeView } from "@/components/keyboard-safe-view";
 import { useKeyboardInset } from "@/hooks/use-keyboard-inset";
 
 const MAX_SEGMENT_MS = 90_000;
@@ -67,7 +68,7 @@ export function StoryVideoEditor({
   extraOverlay,
 }: Props) {
   const insets = useSafeAreaInsets();
-  const { keyboardHeight } = useKeyboardInset();
+  const { isKeyboardVisible } = useKeyboardInset();
   const { width } = useWindowDimensions();
   const trackWidth = Math.max(240, width - 48);
 
@@ -210,11 +211,11 @@ export function StoryVideoEditor({
 
   if (!visible) return null;
 
-  const bottomPad = Math.max(insets.bottom, 8) + (keyboardHeight > 0 ? keyboardHeight : 0);
+  const bottomPad = isKeyboardVisible ? 8 : Math.max(insets.bottom, 8);
 
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onCancel}>
-      <View style={{ flex: 1, backgroundColor: "#0A0A0A" }}>
+      <KeyboardSafeView modal style={{ backgroundColor: "#0A0A0A" }}>
         <View style={{ paddingTop: insets.top + 8, paddingHorizontal: 12, flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
           <Pressable onPress={onCancel} accessibilityLabel="Cerrar" style={{ padding: 8 }}>
             <MaterialIcons name="close" size={28} color="#FFFFFF" />
@@ -367,7 +368,7 @@ export function StoryVideoEditor({
             <MaterialIcons name="check" size={28} color="#FFF" />
           </Pressable>
         </View>
-      </View>
+      </KeyboardSafeView>
       {extraOverlay}
     </Modal>
   );
