@@ -73,7 +73,7 @@ describe("venue map and profile contract", () => {
     const adminSource = readFileSync(resolve(root, "app/admin/venues.tsx"), "utf8");
     expect(adminSource).toContain("ListHeaderComponent");
     expect(adminSource).toContain("renderForm(\"create\")");
-    expect(adminSource).toContain("keyboardAware");
+    expect(adminSource).toContain("<FormScrollView");
     expect(adminSource).toContain('keyboardShouldPersistTaps="handled"');
     expect(adminSource).not.toContain("{creating ? renderForm(\"create\") : null}\n\n      <FlatList");
   });

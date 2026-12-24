@@ -39,7 +39,6 @@ import {
   type ViewToken,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useKeyboardInset } from "@/hooks/use-keyboard-inset";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Haptics from "expo-haptics";
 
@@ -118,7 +117,6 @@ type FeaturedVenue = {
 export function EventsScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
-  const { isKeyboardVisible } = useKeyboardInset();
   const { user } = useAuth({ autoFetch: true });
   const { postId: requestedPostId, venueId: requestedVenueId } = useLocalSearchParams<{ postId?: string; venueId?: string }>();
   const postId = typeof requestedPostId === "string" ? requestedPostId : undefined;
@@ -938,6 +936,7 @@ export function EventsScreen() {
           value={captionDraft}
           onChangeText={setCaptionDraft}
           placeholder="Pie de foto opcional antes de Publicar"
+          returnKeyType="done"
           placeholderTextColor={colors.muted}
           style={{
             marginBottom: 10,
@@ -1079,7 +1078,7 @@ export function EventsScreen() {
           setReplyTo(null);
         }}
       >
-        <KeyboardSafeView modal style={{ backgroundColor: colors.background }}>
+        <KeyboardSafeView modal gap={8} bottomInset={Math.max(insets.bottom, 12)} style={{ backgroundColor: colors.background }}>
           <View style={{ flex: 1, paddingHorizontal: 16, paddingTop: insets.top + 16 }}>
             {commentsLoading && comments.length === 0 ? (
               <ActivityIndicator color={colors.primary} style={{ marginTop: 24 }} />
@@ -1216,7 +1215,6 @@ export function EventsScreen() {
                 flexDirection: "row",
                 gap: 8,
                 alignItems: "flex-end",
-                paddingBottom: isKeyboardVisible ? 8 : Math.max(insets.bottom, 12),
                 borderTopWidth: 1,
                 borderTopColor: colors.border,
                 paddingTop: 10,

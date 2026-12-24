@@ -1,5 +1,5 @@
 import type { StoryItem } from "./stories-store";
-import type { StoryUploadJob } from "./story-upload-queue";
+import { MAX_AUTO_UPLOAD_ATTEMPTS, STORY_LIFETIME_MS, type StoryUploadJob } from "./story-upload-queue";
 
 /**
  * Continuidad de un Estado que se está publicando: cuando el servidor devuelve la fila definitiva,
@@ -63,11 +63,17 @@ export function reconcileOptimisticStories(
   return { remaining, matched };
 }
 
+/** Falló por la red y la cola lo reintentará sola: para el usuario está pendiente, no fallido. */
+export function isWaitingForNetwork(job: Pick<StoryUploadJob, "status" | "retryable" | "attempts"> & { createdAt?: number }) {
+  if (job.createdAt && Date.now() - job.createdAt >= STORY_LIFETIME_MS) return false;
+  return job.status === "failed" && job.retryable === true && (job.attempts ?? 0) < MAX_AUTO_UPLOAD_ATTEMPTS;
+}
+
 /** Texto de la insignia del visor para un Estado sin id definitivo. */
-export function publishingLabel(job: Pick<StoryUploadJob, "status" | "progress"> | undefined) {
+export function publishingLabel(job: Pick<StoryUploadJob, "status" | "progress" | "retryable" | "attempts"> & { createdAt?: number } | undefined) {
   if (!job) return "Subiendo…";
+  if (job.status === "queued" || isWaitingForNetwork(job)) return "Pendiente · esperando internet";
   if (job.status === "failed") return "No se pudo publicar";
-  if (job.status === "queued") return "Subiendo… en cola";
   if (job.status === "completed") return "Subiendo… 100%";
   return `Subiendo… ${Math.round(Math.min(1, Math.max(0, job.progress)) * 100)}%`;
 }

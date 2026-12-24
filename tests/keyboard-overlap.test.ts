@@ -1,37 +1,42 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { fullKeyboardHeight, keyboardOverlap } from "../lib/keyboard-overlap";
+import { keyboardPadding, modalShrankItself } from "../lib/keyboard-overlap";
 
-const SCREEN = 800;
-const KEYBOARD = 300; // desde el borde inferior de la pantalla
-const overlapOn = (navBar: number, container: { height: number; bottom: number }, modal = false) =>
-  keyboardOverlap({
-    keyboardHeight: fullKeyboardHeight("android", KEYBOARD - navBar, navBar), // lo que informa React Native
-    screenHeight: SCREEN,
-    container,
-    modal,
-  });
+const KEYBOARD = 300; // desde el borde inferior de la ventana, barra de navegación incluida
+const padding = (over: Partial<Parameters<typeof keyboardPadding>[0]> = {}) =>
+  keyboardPadding({ keyboardHeight: KEYBOARD, gapBelow: 0, gap: 0, bottomInset: 0, ...over });
 
-describe("superposición del teclado", () => {
-  it.each([["botones", 48], ["gestos", 16], ["sin barra", 0]])("deja libre todo el teclado con %s", (_name, navBar) => {
-    expect(overlapOn(navBar, { height: 776, bottom: SCREEN })).toBe(KEYBOARD);
+describe("espacio para el teclado", () => {
+  it("deja libre todo el teclado, sea cual sea la barra de navegación", () => {
+    expect(padding()).toBe(KEYBOARD);
+    expect(padding({ gap: 8, bottomInset: 48 })).toBe(KEYBOARD + 8);
   });
 
   it("descuenta lo que ya queda por debajo del contenedor, como la barra de pestañas", () => {
-    expect(overlapOn(48, { height: 680, bottom: 700 })).toBe(200);
-    expect(overlapOn(48, { height: 300, bottom: 400 })).toBe(0);
+    expect(padding({ gapBelow: 100 })).toBe(200);
+    expect(padding({ gapBelow: 400 })).toBe(0);
   });
 
-  it("no compensa dos veces un Modal que Android ya encogió", () => {
-    expect(overlapOn(48, { height: SCREEN, bottom: SCREEN }, true)).toBe(KEYBOARD);
-    expect(overlapOn(48, { height: 500, bottom: 500 }, true)).toBe(0);
-    expect(overlapOn(48, { height: 476, bottom: 476 }, true)).toBe(0);
+  it("con el teclado cerrado solo queda el margen de reposo", () => {
+    expect(padding({ keyboardHeight: 0, gap: 8, bottomInset: 48 })).toBe(48);
+    expect(padding({ keyboardHeight: 0, gap: 8 })).toBe(0);
   });
 
-  it("no añade nada con el teclado cerrado ni altera iOS", () => {
-    expect(fullKeyboardHeight("android", 0, 48)).toBe(0);
-    expect(fullKeyboardHeight("ios", 336, 34)).toBe(336);
+  it("acompaña la animación sin bajar ni dar saltos", () => {
+    const frames = Array.from({ length: KEYBOARD + 1 }, (_, keyboardHeight) => padding({ keyboardHeight, gap: 8, bottomInset: 48 }));
+    frames.slice(1).forEach((value, index) => {
+      expect(value - frames[index]).toBeGreaterThanOrEqual(0);
+      expect(value - frames[index]).toBeLessThanOrEqual(2);
+    });
+  });
+
+  it("solo omite el espacio en un Modal que Android ya encogió, también en pantalla dividida", () => {
+    expect(modalShrankItself({ modalHeight: 800, windowHeight: 800, keyboardHeight: KEYBOARD })).toBe(false);
+    expect(modalShrankItself({ modalHeight: 500, windowHeight: 800, keyboardHeight: KEYBOARD })).toBe(true);
+    // Media pantalla: la ventana mide 400, no los 800 del teléfono.
+    expect(modalShrankItself({ modalHeight: 400, windowHeight: 400, keyboardHeight: 200 })).toBe(false);
+    expect(modalShrankItself({ modalHeight: 800, windowHeight: 800, keyboardHeight: 0 })).toBe(false);
   });
 });
 
@@ -47,12 +52,23 @@ describe("cobertura en toda la app", () => {
 
   it("toda pantalla con campo de texto usa la protección común", () => {
     // Campos sueltos: los protege la pantalla que los contiene.
-    const fragments = ["components/chat-composer-input.tsx", "components/address-autocomplete.tsx"];
+    const fragments = ["components/chat-composer-input.tsx", "components/address-autocomplete.tsx", "components/form-text-input.tsx"];
     const unprotected = files
-      .filter(({ path, source }) => /<(TextInput|ChatComposerInput|AddressAutocomplete)\b/.test(source) && !fragments.includes(path))
-      .filter(({ source }) => !/<KeyboardSafeView\b|\bkeyboardAware>/.test(source))
+      .filter(({ path, source }) => /<(TextInput|FormTextInput|ChatComposerInput|AddressAutocomplete)\b/.test(source) && !fragments.includes(path))
+      .filter(({ source }) => !/<KeyboardSafeView\b|<FormScrollView\b|\bkeyboardAware>/.test(source))
       .map(({ path }) => path);
     expect(unprotected).toEqual([]);
+  });
+
+  it("mide el teclado con keyboard-controller y su proveedor envuelve la app", () => {
+    const hook = readFileSync("hooks/use-keyboard-inset.ts", "utf8");
+    expect(hook).toContain('from "react-native-keyboard-controller"');
+    expect(hook).not.toMatch(/\bKeyboard\.addListener/);
+    expect(readFileSync("app/_layout.tsx", "utf8")).toMatch(/<KeyboardProvider>\s*<KeyboardRoot>/);
+  });
+
+  it("no compensa el teclado dos veces en la misma pantalla", () => {
+    expect(files.filter(({ source }) => source.includes("<FormScrollView") && /\bkeyboardAware>/.test(source)).map(({ path }) => path)).toEqual([]);
   });
 
   it("no vuelve a KeyboardAvoidingView", () => {

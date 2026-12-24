@@ -604,6 +604,7 @@ export default function FriendsScreen() {
               onChangeText={setSearchQuery}
               autoCapitalize="none"
               autoCorrect={false}
+              returnKeyType="search"
               className="flex-1 text-foreground"
               style={{ color: colors.foreground }}
             />

@@ -90,7 +90,10 @@ async function insertStoryRow(row: Record<string, unknown>) {
 
 async function assertSessionOwner(job: StoryUploadJob) {
   const session = await supabase.auth.getSession();
-  if (session.error) throw session.error;
+  if (session.error) {
+    // Sin internet no se puede renovar la sesión: es un fallo de red, no un cambio de cuenta.
+    throw Object.assign(session.error, { retryable: session.error.name === "AuthRetryableFetchError" });
+  }
   if (session.data.session?.user.id !== job.userId) throw new Error("Tu sesión cambió. Reintenta este estado.");
 }
 

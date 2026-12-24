@@ -1,6 +1,7 @@
 import { useCallback, useRef, useState } from "react";
-import { ActivityIndicator, FlatList, Pressable, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, FlatList, Pressable, Text, View } from "react-native";
 import Constants from "expo-constants";
+import { FormTextInput } from "@/components/form-text-input";
 import { useColors } from "@/hooks/use-colors";
 
 type PlacePrediction = {
@@ -140,7 +141,7 @@ export function AddressAutocomplete({
   return (
     <View>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-        <TextInput
+        <FormTextInput
           value={value}
           onChangeText={search}
           placeholder={placeholder}
@@ -174,6 +175,7 @@ export function AddressAutocomplete({
           }}
         >
           <FlatList
+            nestedScrollEnabled
             keyboardShouldPersistTaps="handled"
             data={predictions}
             keyExtractor={(item) => item.place_id}

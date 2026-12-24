@@ -16,7 +16,6 @@ import { useVideoPlayer, VideoView } from "expo-video";
 import * as VideoThumbnails from "expo-video-thumbnails";
 import { MaterialIcons } from "@expo/vector-icons";
 import { KeyboardSafeView } from "@/components/keyboard-safe-view";
-import { useKeyboardInset } from "@/hooks/use-keyboard-inset";
 
 const MAX_SEGMENT_MS = 90_000;
 const MIN_SEGMENT_MS = 1_000;
@@ -68,7 +67,6 @@ export function StoryVideoEditor({
   extraOverlay,
 }: Props) {
   const insets = useSafeAreaInsets();
-  const { isKeyboardVisible } = useKeyboardInset();
   const { width } = useWindowDimensions();
   const trackWidth = Math.max(240, width - 48);
 
@@ -211,11 +209,9 @@ export function StoryVideoEditor({
 
   if (!visible) return null;
 
-  const bottomPad = isKeyboardVisible ? 8 : Math.max(insets.bottom, 8);
-
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onCancel}>
-      <KeyboardSafeView modal style={{ backgroundColor: "#0A0A0A" }}>
+      <KeyboardSafeView modal gap={8} bottomInset={Math.max(insets.bottom, 8)} style={{ backgroundColor: "#0A0A0A" }}>
         <View style={{ paddingTop: insets.top + 8, paddingHorizontal: 12, flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
           <Pressable onPress={onCancel} accessibilityLabel="Cerrar" style={{ padding: 8 }}>
             <MaterialIcons name="close" size={28} color="#FFFFFF" />
@@ -278,6 +274,7 @@ export function StoryVideoEditor({
             value={overlayText ?? ""}
             onChangeText={(t) => setOverlayText(t.trim() ? t : null)}
             placeholder="Escribe un texto..."
+            returnKeyType="done"
             placeholderTextColor="#9CA3AF"
             style={{ marginHorizontal: 16, marginBottom: 8, color: "#FFF", backgroundColor: "rgba(255,255,255,0.1)", borderRadius: 12, paddingHorizontal: 14, paddingVertical: 10 }}
           />
@@ -336,11 +333,12 @@ export function StoryVideoEditor({
           </Pressable>
         ) : null}
 
-        <View style={{ paddingHorizontal: 16, paddingBottom: bottomPad, flexDirection: "row", alignItems: "center", gap: 10 }}>
+        <View style={{ paddingHorizontal: 16, flexDirection: "row", alignItems: "center", gap: 10 }}>
           <TextInput
             value={caption}
             onChangeText={setCaption}
             placeholder="Añade un comentario..."
+            returnKeyType="done"
             placeholderTextColor="#9CA3AF"
             style={{ flex: 1, color: "#FFF", backgroundColor: "rgba(255,255,255,0.1)", borderRadius: 24, paddingHorizontal: 16, paddingVertical: 12 }}
           />

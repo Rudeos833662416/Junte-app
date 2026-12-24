@@ -15,7 +15,6 @@ import {
 } from "react-native";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { KeyboardSafeView } from "@/components/keyboard-safe-view";
-import { useKeyboardInset } from "@/hooks/use-keyboard-inset";
 import { ScreenContainer } from "@/components/screen-container";
 import { useAuth } from "@/hooks/use-auth";
 import { useAppRefresh } from "@/lib/app-refresh";
@@ -148,7 +147,6 @@ export default function ChatScreen() {
   const [videoEditor, setVideoEditor] = useState<{ asset: QuickCameraAsset; durationMs: number } | null>(null);
   const chatMedia = useChatMedia();
   const [viewer, setViewer] = useState<{ uri: string; kind: "image" | "video"; trimStartMs?: number | null; trimEndMs?: number | null; muted?: boolean; overlayText?: string | null } | null>(null);
-  const { isKeyboardVisible } = useKeyboardInset();
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const [pendingNewBelow, setPendingNewBelow] = useState(0);
   // Se fija al abrir el chat: el separador no salta con cada mensaje nuevo.
@@ -868,7 +866,8 @@ export default function ChatScreen() {
       <ChatMessageRow
         item={item}
         previous={messages[index + 1]}
-        mine={item.sender_id === userId}
+        // No depende de la sesión: mientras carga, los mensajes propios salían como recibidos.
+        mine={otherId ? item.sender_id !== otherId : item.sender_id === userId}
         myUserId={userId}
         otherName={otherName}
         colors={rowColors}
@@ -884,7 +883,7 @@ export default function ChatScreen() {
         }
       />
     ),
-    [messages, otherName, playingKey, rowColors, stableOnLongPress, stableOnReply, stableOnRetry, stableOnToggleReaction, stableRenderBody, unreadAnchor, userId],
+    [messages, otherId, otherName, playingKey, rowColors, stableOnLongPress, stableOnReply, stableOnRetry, stableOnToggleReaction, stableRenderBody, unreadAnchor, userId],
   );
 
   const hasText = Boolean(draft.trim());
@@ -892,7 +891,7 @@ export default function ChatScreen() {
 
   return (
     <ScreenContainer className="px-3 pt-2">
-      <KeyboardSafeView>
+      <KeyboardSafeView gap={8} bottomInset={Math.max(insets.bottom, 8)}>
         <View className="mb-2 flex-row items-center gap-1">
           <Pressable onPress={() => router.back()} hitSlop={8} accessibilityRole="button" accessibilityLabel="Volver" style={{ width: 40, height: 44, alignItems: "center", justifyContent: "center" }}>
             <MaterialIcons name="arrow-back" size={24} color={colors.primary} />
@@ -977,7 +976,7 @@ export default function ChatScreen() {
           </>
         )}
 
-        <View style={{ paddingBottom: isKeyboardVisible ? 8 : Math.max(insets.bottom, 8), paddingTop: 8 }}>
+        <View style={{ paddingTop: 8 }}>
           {replyTarget ? (
             <View className="mb-2 flex-row items-center gap-2 rounded-2xl px-3 py-1" style={{ backgroundColor: colors.surface }}>
               <View style={{ flex: 1, borderLeftWidth: 3, borderLeftColor: colors.primary, paddingLeft: 8 }}>
@@ -999,7 +998,7 @@ export default function ChatScreen() {
               }}
               accessibilityRole="button"
               accessibilityLabel={pendingNewBelow > 0 ? `${pendingNewBelow} mensajes nuevos, bajar al final` : "Bajar al último mensaje"}
-              style={{ position: "absolute", right: 8, bottom: 76, width: 44, height: 44, borderRadius: 22, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, alignItems: "center", justifyContent: "center", zIndex: 4 }}
+              style={{ position: "absolute", right: 8, bottom: 68, width: 44, height: 44, borderRadius: 22, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, alignItems: "center", justifyContent: "center", zIndex: 4 }}
             >
               <MaterialIcons name="keyboard-arrow-down" size={24} color={colors.primary} />
               {pendingNewBelow > 0 ? (
@@ -1016,14 +1015,14 @@ export default function ChatScreen() {
           ) : null}
           {chatMedia.pending ? (
             <Modal visible animationType="slide" onRequestClose={chatMedia.clearPending}>
-              <KeyboardSafeView modal style={{ backgroundColor: "#0A0A0A", paddingTop: insets.top + 8, paddingBottom: isKeyboardVisible ? 0 : Math.max(insets.bottom, 8) }}>
+              <KeyboardSafeView modal bottomInset={Math.max(insets.bottom, 8)} style={{ backgroundColor: "#0A0A0A", paddingTop: insets.top + 8 }}>
                 <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 14, paddingVertical: 8 }}>
                   <Pressable onPress={chatMedia.clearPending} style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center" }}><MaterialIcons name="close" size={28} color="#FFFFFF" /></Pressable>
                   <Text style={{ color: "#FFFFFF", fontWeight: "700", fontSize: 15 }}>{chatMedia.pending.kind === "video" ? "Enviar vídeo" : "Enviar foto"}</Text>
                   <Pressable onPress={() => void sendPendingMedia()} style={{ paddingHorizontal: 16, paddingVertical: 8, borderRadius: 20, backgroundColor: colors.primary }}><Text style={{ color: colors.background, fontWeight: "800", fontSize: 14 }}>Enviar</Text></Pressable>
                 </View>
                 <View style={{ flex: 1, justifyContent: "center", alignItems: "center" }}>{chatMedia.pending.kind === "video" ? <JuntaVideoPlayer uri={chatMedia.pending.uri} variant="viewer" loop={true} style={{ width: "100%", height: "100%" }} /> : <Image source={{ uri: chatMedia.pending.uri }} style={{ width: "100%", height: "85%" }} contentFit="contain" cachePolicy="disk" />}</View>
-                <TextInput value={chatMedia.caption} onChangeText={chatMedia.setCaption} placeholder="Añade un comentario…" placeholderTextColor="#9CA3AF" style={{ margin: 16, color: "#FFFFFF", backgroundColor: "rgba(255,255,255,0.12)", borderRadius: 24, paddingHorizontal: 18, paddingVertical: 12, fontSize: 15 }} />
+                <TextInput value={chatMedia.caption} onChangeText={chatMedia.setCaption} returnKeyType="send" onSubmitEditing={() => void sendPendingMedia()} placeholder="Añade un comentario…" placeholderTextColor="#9CA3AF" style={{ margin: 16, color: "#FFFFFF", backgroundColor: "rgba(255,255,255,0.12)", borderRadius: 24, paddingHorizontal: 18, paddingVertical: 12, fontSize: 15 }} />
               </KeyboardSafeView>
             </Modal>
           ) : null}

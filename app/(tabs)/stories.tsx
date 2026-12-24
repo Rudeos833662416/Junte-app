@@ -15,7 +15,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { ActivityIndicator, Alert, Animated, AppState, BackHandler, Easing, Keyboard, Modal, PanResponder, Platform, Pressable, RefreshControl, ScrollView, Text, TextInput, useWindowDimensions, View, type PanResponderGestureState } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useKeyboardOverlap } from "@/hooks/use-keyboard-inset";
+import Reanimated, { useAnimatedStyle } from "react-native-reanimated";
+import { useKeyboardPadding } from "@/hooks/use-keyboard-inset";
 import { Image as ExpoImage } from "expo-image";
 import { LinearGradient } from "expo-linear-gradient";
 import { useVideoPlayer, VideoView } from "expo-video";
@@ -32,7 +33,8 @@ import { storyVisibilityFromPrivacy } from "@/lib/story-privacy-settings";
 import { storyDeleteQueue } from "@/lib/story-delete-queue";
 import { createRealtimeTopic } from "@/lib/realtime-manager";
 import { storyViewQueue } from "@/lib/story-view-queue";
-import { publishingLabel, reconcileOptimisticStories, storyKey, storyMediaUri, type StoryAliases } from "@/lib/story-publishing";
+import { loadOwnProfile, peekOwnProfile, saveOwnProfile, subscribeOwnProfile } from "@/lib/own-profile-cache";
+import { isWaitingForNetwork, publishingLabel, reconcileOptimisticStories, storyKey, storyMediaUri, type StoryAliases } from "@/lib/story-publishing";
 import * as Haptics from "expo-haptics";
 import Svg, { Circle } from "react-native-svg";
 
@@ -241,7 +243,9 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
   const shareText = typeof routeShareText === "string" ? routeShareText : undefined;
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { ref: viewerRef, onLayout: onViewerLayout, overlap: viewerOverlap, isKeyboardVisible } = useKeyboardOverlap({ modal: true });
+  const { ref: viewerRef, onLayout: onViewerLayout, padding: viewerPadding, isKeyboardVisible } = useKeyboardPadding({ modal: true, gap: 8, bottomInset: Math.max(insets.bottom + 10, 20) });
+  const footerStyle = useAnimatedStyle(() => ({ bottom: viewerPadding.get() }));
+  const replyToastStyle = useAnimatedStyle(() => ({ bottom: viewerPadding.get() + 70 }));
   const { width: screenWidth, height: screenHeight } = useWindowDimensions();
 
   const [groupedStories, setGroupedStories] = useState<GroupedStoryUser[]>(() => getCachedStoryGroups());
@@ -256,8 +260,8 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
   jobsRef.current = jobs;
   const userUploadJobs = useMemo(() => jobs.filter((job) => job.userId === user?.id), [jobs, user?.id]);
   const optimisticJobIdsRef = useRef(new Map<number, string>());
-  const activeUpload = userUploadJobs.find((job) => job.status === "queued" || job.status === "uploading");
-  const failedUpload = userUploadJobs.find((job) => job.status === "failed");
+  const activeUpload = userUploadJobs.find((job) => job.status === "queued" || job.status === "uploading" || isWaitingForNetwork(job));
+  const failedUpload = userUploadJobs.find((job) => job.status === "failed" && !isWaitingForNetwork(job));
   const isUploading = Boolean(activeUpload);
 
   const [selectedMedia, setSelectedMedia] = useState<SelectedMedia | null>(null);
@@ -274,7 +278,7 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
   const optimisticStoriesRef = useRef<StoryItem[]>([]);
   const [optimisticStories, setOptimisticStories] = useState<StoryItem[]>([]);
   optimisticStoriesRef.current = optimisticStories;
-  const [selfAvatarUrl, setSelfAvatarUrl] = useState<string | null>(null);
+  const [selfAvatarUrl, setSelfAvatarUrl] = useState<string | null>(() => peekOwnProfile(user?.id)?.avatarUrl ?? null);
   const [showComposeSheet, setShowComposeSheet] = useState(false);
   const [showTextCreator, setShowTextCreator] = useState(false);
   const [textDraft, setTextDraft] = useState("");
@@ -400,7 +404,7 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
   const activeMediaUri = activeStory ? storyMediaUri(activeStory, aliases) : null;
   const activeJobId = activeStory && activeStory.id < 0 ? optimisticJobIdsRef.current.get(activeStory.id) : undefined;
   const activeJob = activeJobId ? userUploadJobs.find((job) => job.id === activeJobId) : undefined;
-  const activeUploadFailed = activeJob?.status === "failed";
+  const activeUploadFailed = activeJob?.status === "failed" && !isWaitingForNetwork(activeJob);
   const isActiveVideo = activeStory?.media_type === "video";
   const activeDurationMs = storyDurationMs(activeStory);
 
@@ -571,15 +575,21 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
 
   useEffect(() => {
     if (!user?.id) return;
-    void supabase
-      .from("profiles")
-      .select("avatar_url")
-      .eq("id", user.id)
-      .maybeSingle()
-      .then(({ data }) => {
-        if (data?.avatar_url) setSelfAvatarUrl(data.avatar_url);
-      });
-  }, [user?.id]);
+    const userId = user.id;
+    let cancelled = false;
+    const unsubscribe = subscribeOwnProfile((changedId, profile) => {
+      if (changedId === userId) setSelfAvatarUrl(profile.avatarUrl ?? null);
+    });
+    void (async () => {
+      // La foto guardada aparece al instante, también sin internet; después se comprueba si cambió.
+      const stored = await loadOwnProfile(userId);
+      if (cancelled) return;
+      if (stored?.avatarUrl) setSelfAvatarUrl(stored.avatarUrl);
+      const { data } = await supabase.from("profiles").select("avatar_url").eq("id", userId).maybeSingle();
+      if (!cancelled && data) await saveOwnProfile(userId, { avatarUrl: data.avatar_url ?? null });
+    })();
+    return () => { cancelled = true; unsubscribe(); };
+  }, [refreshRevision, user?.id]);
 
 
   useEffect(() => {
@@ -665,6 +675,9 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
     try {
       setLoadError(null);
       if (!hasLoadedStoriesOnce.current) setIsLoading(true);
+      // Sin sesión renovada el servidor respondería una lista vacía y borraría la guardada.
+      const { data: auth, error: authError } = await supabase.auth.getSession();
+      if (authError || !auth.session) throw authError ?? new Error("Sin conexión. Inténtalo de nuevo.");
       const { data, error } = await supabase
         .from("stories")
         .select("id, client_id, user_id, media_url, media_type, audio_url, audio_name, music_title, caption, visibility, privacy, excluded_user_ids, included_user_ids, created_at, expires_at, text_content, text_background_color, text_font_family, trim_start_sec, trim_end_sec, is_muted")
@@ -1629,7 +1642,7 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
     const subtitle = hasFailure
       ? "No se pudo publicar · Toca para verlo"
       : activeUpload
-        ? `${activeUpload.status === "queued" ? "En cola" : "Subiendo"}… ${Math.round(activeUpload.progress * 100)}%`
+        ? publishingLabel(activeUpload)
         : hasRealStories && latest
           ? formatStoryAge(latest.created_at, nowTick)
           : "Toca para añadir una actualización";
@@ -1714,7 +1727,7 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
 
   const renderBar = () => {
     const hasRealStories = Boolean(selfGroup?.stories.some((story) => story.id > 0));
-    const caption = failedUpload ? "Reintentar" : activeUpload ? `${Math.round(activeUpload.progress * 100)}%` : undefined;
+    const caption = failedUpload ? "Reintentar" : activeUpload ? (activeUpload.status === "uploading" ? `${Math.round(activeUpload.progress * 100)}%` : "Pendiente") : undefined;
     return (
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 10, paddingHorizontal: 12, paddingVertical: 8 }}>
         {renderBarItem("self", "Tu historia", (
@@ -1741,7 +1754,6 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
   const enterTranslateX = enterAnim.interpolate({ inputRange: [0, 1], outputRange: [enterDirRef.current * 48, 0] });
   const enterOpacity = enterAnim.interpolate({ inputRange: [0, 1], outputRange: [0.25, 1] });
   const topBarsOffset = insets.top + 8;
-  const footerBottom = isKeyboardVisible ? viewerOverlap + 8 : Math.max(insets.bottom + 10, 20);
   const activeFont = resolveStoryFont(activeStory?.text_font_family);
 
   // Dentro del compositor o del editor, el selector va anidado (iOS no apila dos Modales hermanos).
@@ -1856,7 +1868,7 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
 
       {/* Creador de estado de texto */}
       <Modal visible={showTextCreator} animationType="fade" presentationStyle="fullScreen" onRequestClose={() => setShowTextCreator(false)}>
-        <KeyboardSafeView modal gap={8} style={{ backgroundColor: textBackgroundColor, paddingTop: Math.max(insets.top, 16), paddingBottom: isKeyboardVisible ? 8 : Math.max(insets.bottom, 16) }}>
+        <KeyboardSafeView modal gap={8} bottomInset={Math.max(insets.bottom, 16)} style={{ backgroundColor: textBackgroundColor, paddingTop: Math.max(insets.top, 16) }}>
           <View className="flex-row items-center justify-between px-5">
             <Pressable onPress={() => setShowTextCreator(false)} accessibilityRole="button" accessibilityLabel="Volver" style={{ minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" }}><IconSymbol name="chevron.left" size={24} color="#FFFFFF" /></Pressable>
             <Pressable onPress={() => setTextFontFamily((current) => TEXT_STORY_FONTS[(TEXT_STORY_FONTS.indexOf(current) + 1) % TEXT_STORY_FONTS.length])} accessibilityRole="button" accessibilityLabel="Cambiar tipografía" style={{ minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center", borderRadius: 22, backgroundColor: "rgba(0,0,0,0.22)" }}><Text style={{ color: "#FFFFFF", fontWeight: "900", fontSize: 18 }}>T</Text></Pressable>
@@ -1879,7 +1891,7 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
 
       {/* Compositor de foto */}
       <Modal visible={Boolean(selectedMedia)} animationType="slide" presentationStyle="fullScreen" onRequestClose={() => (isCropping ? setIsCropping(false) : setSelectedMedia(null))}>
-        <KeyboardSafeView modal style={{ backgroundColor: "#000000" }}>
+        <KeyboardSafeView modal gap={12} bottomInset={Math.max(insets.bottom + 12, 24)} style={{ backgroundColor: "#000000" }}>
           <View style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, alignItems: "center", justifyContent: "center" }}>
             {selectedMedia ? <ExpoImage source={{ uri: selectedMedia.uri }} style={{ width: "100%", height: "100%" }} contentFit="contain" cachePolicy="disk" /> : null}
           </View>
@@ -1899,7 +1911,7 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
               </Pressable>
             </View>
           </View>
-          <View style={{ zIndex: 10, marginTop: "auto", paddingHorizontal: 14, paddingBottom: isKeyboardVisible ? 12 : Math.max(insets.bottom + 12, 24), paddingTop: 12, flexDirection: "row", alignItems: "center", gap: 10 }}>
+          <View style={{ zIndex: 10, marginTop: "auto", paddingHorizontal: 14, paddingTop: 12, flexDirection: "row", alignItems: "center", gap: 10 }}>
             <TextInput value={caption} onChangeText={setCaption} placeholder="Añade un comentario…" placeholderTextColor="rgba(255,255,255,0.65)" maxLength={200} multiline style={{ maxHeight: 110, paddingVertical: 12, flex: 1, minHeight: 48, borderRadius: 24, paddingHorizontal: 18, color: "#FFFFFF", fontSize: 15, backgroundColor: "rgba(28,28,30,0.88)", borderWidth: 1, borderColor: "rgba(255,255,255,0.18)" }} />
             <Pressable onPress={() => void publishStory()} disabled={isUploading} accessibilityRole="button" accessibilityLabel="Publicar estado" style={{ width: 50, height: 50, borderRadius: 25, alignItems: "center", justifyContent: "center", backgroundColor: colors.primary, opacity: isUploading ? 0.6 : 1 }}><IconSymbol name="paperplane.fill" size={21} color="#FFFFFF" /></Pressable>
           </View>
@@ -1993,15 +2005,16 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
               </View>
 
               {replyToast ? (
-                <View pointerEvents="none" style={{ position: "absolute", left: 0, right: 0, bottom: footerBottom + 70, alignItems: "center", zIndex: 6 }}>
+                <Reanimated.View pointerEvents="none" style={[{ position: "absolute", left: 0, right: 0, alignItems: "center", zIndex: 6 }, replyToastStyle]}>
                   <View style={{ borderRadius: 18, paddingHorizontal: 14, paddingVertical: 8, backgroundColor: "rgba(40,40,40,0.92)" }}>
                     <Text style={{ color: "#FFFFFF", fontSize: 13, fontWeight: "700" }}>{replyToast}</Text>
                   </View>
-                </View>
+                </Reanimated.View>
               ) : null}
 
               {/* Pie: leyenda + responder / vistas */}
-              <Animated.View pointerEvents="box-none" style={{ position: "absolute", left: 14, right: 14, bottom: footerBottom, zIndex: 5, opacity: chromeOpacity }}>
+              <Reanimated.View pointerEvents="box-none" style={[{ position: "absolute", left: 14, right: 14, zIndex: 5 }, footerStyle]}>
+              <Animated.View pointerEvents="box-none" style={{ opacity: chromeOpacity }}>
                 {activeStory.caption ? <Text pointerEvents="none" style={{ marginBottom: 12, paddingHorizontal: 10, color: "#FFFFFF", textAlign: "center", fontSize: 15, fontWeight: "600", textShadowColor: "rgba(0,0,0,0.6)", textShadowOffset: { width: 0, height: 1 }, textShadowRadius: 4 }}>{activeStory.caption}</Text> : null}
                 {activeGroup.isSelf ? (
                   <View style={{ alignItems: "center" }}>
@@ -2043,6 +2056,7 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
                   </View>
                 )}
               </Animated.View>
+              </Reanimated.View>
             </Animated.View>
             {deleteOverlay}
           </View>

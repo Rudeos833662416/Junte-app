@@ -1,7 +1,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import Constants from "expo-constants";
 import { Platform } from "react-native";
-import { createClient, type SupportedStorage } from "@supabase/supabase-js";
+import { createClient, type Session, type SupportedStorage } from "@supabase/supabase-js";
 import type { Database } from "@/lib/database.types";
 
 const extra = Constants.expoConfig?.extra as
@@ -35,9 +35,13 @@ const storage: SupportedStorage =
 export const SUPABASE_AUTH_REDIRECT = "socialsip://auth/callback";
 const exchangedAuthCodes = new Set<string>();
 
+/** La misma clave que usa supabase-js por defecto: cambiarla cerraría la sesión de todos. */
+const authStorageKey = `sb-${new URL(supabaseUrl).hostname.split(".")[0]}-auth-token`;
+
 export const supabase = createClient<Database>(supabaseUrl, supabaseAnonKey, {
   auth: {
     storage,
+    storageKey: authStorageKey,
     autoRefreshToken: true,
     persistSession: true,
     detectSessionInUrl: Platform.OS === "web",
@@ -45,6 +49,29 @@ export const supabase = createClient<Database>(supabaseUrl, supabaseAnonKey, {
   },
   db: { schema: "public" },
 });
+
+/**
+ * Sesión guardada en el teléfono, aunque su token haya caducado. Sin internet `getSession()` devuelve null
+ * en cuanto pasa una hora, pero la sesión sigue siendo válida: supabase-js solo la borra si el servidor la rechaza.
+ */
+export async function readStoredSession(): Promise<Session | null> {
+  try {
+    const raw = await storage.getItem(authStorageKey);
+    const session = raw ? (JSON.parse(raw) as Session) : null;
+    return session?.user?.id && session.refresh_token ? session : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Al volver internet, renueva la sesión en el acto. supabase-js guarda el último fallo 60 s y, mientras tanto,
+ * ni siquiera lo intenta; ese fallo era por falta de red, así que ya no vale.
+ */
+export async function renewSessionAfterReconnect() {
+  (supabase.auth as unknown as { lastRefreshFailure: unknown }).lastRefreshFailure = null;
+  await supabase.auth.getSession().catch(() => undefined);
+}
 
 export async function completeSupabaseAuthUrl(url: string) {
   const parsedUrl = new URL(url);

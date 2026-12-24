@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
-import { Alert, Modal, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { Alert, Keyboard, Modal, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { KeyboardSafeView } from "@/components/keyboard-safe-view";
 import { IconSymbol } from "@/components/ui/icon-symbol";
 import { useColors } from "@/hooks/use-colors";
+import { dismissKeyboardOr } from "@/lib/dismiss-keyboard";
 import { supabase } from "@/lib/supabase";
 import {
   createStoryPrivacySettings,
@@ -120,8 +121,8 @@ export function StoryPrivacySettingsModal({ userId, visible, settings, onClose, 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={close}>
       <KeyboardSafeView modal>
-      <Pressable onPress={close} style={{ flex: 1, justifyContent: "center", padding: 20, backgroundColor: "rgba(0,0,0,0.66)" }}>
-        <Pressable onPress={(event) => event.stopPropagation()} style={{ maxHeight: "88%", borderRadius: 24, padding: 20, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border }}>
+      <Pressable onPress={() => dismissKeyboardOr(close)} style={{ flex: 1, justifyContent: "center", padding: 20, backgroundColor: "rgba(0,0,0,0.66)" }}>
+        <Pressable onPress={() => Keyboard.dismiss()} style={{ maxHeight: "88%", borderRadius: 24, padding: 20, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border }}>
           <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
             <View style={{ flex: 1 }}>
               <Text style={{ color: colors.foreground, fontSize: 19, fontWeight: "900" }}>Privacidad de mis estados</Text>
@@ -198,6 +199,7 @@ export function StoryPrivacySettingsModal({ userId, visible, settings, onClose, 
                 value={query}
                 onChangeText={setQuery}
                 placeholder="Buscar amigo…"
+                returnKeyType="search"
                 placeholderTextColor={colors.muted}
                 style={{
                   marginTop: 10,

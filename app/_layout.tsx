@@ -3,11 +3,14 @@ import { useChatDeliveryReceipts } from "@/lib/chat-delivery";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Stack, useRouter, useSegments } from "expo-router";
 import { StatusBar } from "expo-status-bar";
+import * as SystemUI from "expo-system-ui";
 import { Component, useCallback, useEffect, useMemo, useRef, useState, type ErrorInfo, type ReactNode } from "react";
 import { ActivityIndicator, Platform, Pressable, Text, View } from "react-native";
 import { useAuth } from "@/hooks/use-auth";
 import { useColors } from "@/hooks/use-colors";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
+import { KeyboardProvider } from "react-native-keyboard-controller";
+import { KeyboardRoot } from "@/components/keyboard-root";
 import "react-native-reanimated";
 import "@/lib/_core/nativewind-pressable";
 import { ThemeProvider } from "@/lib/theme-provider";
@@ -139,16 +142,20 @@ export default function RootLayout() {
 
   const content = (
     <GestureHandlerRootView style={{ flex: 1 }}>
-      <trpc.Provider client={trpcClient} queryClient={queryClient}>
-        <QueryClientProvider client={queryClient}>
-          <AppRefreshProvider>
-            <StartupErrorBoundary>
-              <AuthGate />
-            </StartupErrorBoundary>
-            <StatusBar style="auto" />
-          </AppRefreshProvider>
-        </QueryClientProvider>
-      </trpc.Provider>
+      <KeyboardProvider>
+        <KeyboardRoot>
+          <trpc.Provider client={trpcClient} queryClient={queryClient}>
+            <QueryClientProvider client={queryClient}>
+              <AppRefreshProvider>
+                <StartupErrorBoundary>
+                  <AuthGate />
+                </StartupErrorBoundary>
+                <StatusBar style="auto" />
+              </AppRefreshProvider>
+            </QueryClientProvider>
+          </trpc.Provider>
+        </KeyboardRoot>
+      </KeyboardProvider>
     </GestureHandlerRootView>
   );
 
@@ -202,6 +209,11 @@ function AuthGate() {
       router.replace("/(tabs)");
     }
   }, [firstSegment, isAuthRoute, loading, router, sessionNetworkError, user]);
+
+  // Fondo de la ventana nativa: es lo que asoma si el teclado o la pantalla dividida la redimensionan.
+  useEffect(() => {
+    void SystemUI.setBackgroundColorAsync(colors.background).catch(() => undefined);
+  }, [colors.background]);
 
   const userId = user?.id;
   const pushAttemptedForRef = useRef<string | null>(null);

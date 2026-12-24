@@ -1,9 +1,11 @@
 import { useState } from "react";
-import { Modal, Pressable, Text, TextInput, View } from "react-native";
+import { Keyboard, Modal, Pressable, Text, TextInput, View } from "react-native";
 import MaterialIcons from "@expo/vector-icons/MaterialIcons";
 import * as Haptics from "expo-haptics";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { KeyboardSafeView } from "@/components/keyboard-safe-view";
+import { useKeyboardInset } from "@/hooks/use-keyboard-inset";
+import { dismissKeyboardOr } from "@/lib/dismiss-keyboard";
 import type { ChatMessageActionPolicy } from "@/lib/chat-message-actions-policy";
 
 export const CHAT_REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🙏"] as const;
@@ -28,6 +30,7 @@ type Props = {
 
 export function ChatMessageActions({ body, policy, failed, myReaction, colors, onClose, onReply, onCopy, onRetry, onReact, onEdit, onDeleteForAll, onDeleteForMe }: Props) {
   const insets = useSafeAreaInsets();
+  const { isKeyboardVisible } = useKeyboardInset();
   const [step, setStep] = useState<"menu" | "edit" | "delete">("menu");
   const [draft, setDraft] = useState(body);
 
@@ -53,11 +56,11 @@ export function ChatMessageActions({ body, policy, failed, myReaction, colors, o
   return (
     <Modal visible transparent statusBarTranslucent navigationBarTranslucent animationType="fade" onRequestClose={step === "menu" ? onClose : () => setStep("menu")}>
       <KeyboardSafeView modal>
-        <Pressable accessibilityLabel="Cerrar" style={{ flex: 1, justifyContent: "flex-end", backgroundColor: "rgba(0,0,0,0.5)" }} onPress={onClose}>
+        <Pressable accessibilityLabel="Cerrar" style={{ flex: 1, justifyContent: "flex-end", backgroundColor: "rgba(0,0,0,0.5)" }} onPress={() => dismissKeyboardOr(onClose)}>
           <Pressable
             accessible={false}
-            onPress={() => undefined}
-            style={{ paddingHorizontal: 16, paddingTop: 14, paddingBottom: Math.max(insets.bottom, 12) + 6, borderTopLeftRadius: 24, borderTopRightRadius: 24, backgroundColor: colors.surface }}
+            onPress={() => Keyboard.dismiss()}
+            style={{ paddingHorizontal: 16, paddingTop: 14, paddingBottom: isKeyboardVisible ? 12 : Math.max(insets.bottom, 12) + 6, borderTopLeftRadius: 24, borderTopRightRadius: 24, backgroundColor: colors.surface }}
           >
             {step === "menu" ? (
               <>

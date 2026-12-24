@@ -1,7 +1,7 @@
 import { mapUser, reuseUserIfUnchanged, type SocialUser } from "@/lib/auth-user";
 import { getNetworkState, mapSupabaseErrorToUserMessage } from "@/lib/network-state";
 import { clearPushTokenForLogout } from "@/lib/push-notifications";
-import { supabase } from "@/lib/supabase";
+import { readStoredSession, supabase } from "@/lib/supabase";
 import type { Session } from "@supabase/supabase-js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -12,6 +12,7 @@ type UseAuthOptions = {
 };
 
 function isNetworkishAuthFailure(error: unknown): boolean {
+  if (error instanceof Error && error.name === "AuthRetryableFetchError") return true;
   const mapped = mapSupabaseErrorToUserMessage(error);
   if (mapped.retryable && /conexión|internet|tardando|servicio/i.test(mapped.message)) return true;
   const text =
@@ -44,6 +45,12 @@ export function useAuth(options?: UseAuthOptions) {
     try {
       setLoading(true);
       setError(null);
+      // Con el token caducado, getSession() puede tardar 30 s sin internet: se entra ya con la sesión guardada.
+      const stored = await readStoredSession();
+      if (stored?.expires_at && stored.expires_at * 1000 < Date.now()) {
+        applySession(stored);
+        setLoading(false);
+      }
       const { data, error: sessionError } = await supabase.auth.getSession();
       if (sessionError) throw sessionError;
       applySession(data.session);
@@ -52,23 +59,9 @@ export function useAuth(options?: UseAuthOptions) {
       const nextError = cause instanceof Error ? cause : new Error("No se pudo comprobar la sesión");
       setError(nextError);
       if (isNetworkishAuthFailure(cause)) {
-        if (userRef.current) {
-          setSessionNetworkError(true);
-        } else {
-          try {
-            const { data } = await supabase.auth.getSession();
-            if (data.session?.user) {
-              applySession(data.session);
-              setSessionNetworkError(true);
-            } else {
-              setSessionNetworkError(false);
-              setUser(null);
-            }
-          } catch {
-            setSessionNetworkError(false);
-            setUser(null);
-          }
-        }
+        const stored = await readStoredSession();
+        applySession(stored);
+        setSessionNetworkError(Boolean(stored));
       } else {
         setSessionNetworkError(false);
         setUser(null);
@@ -110,8 +103,11 @@ export function useAuth(options?: UseAuthOptions) {
             return;
           }
         }
-        applySession(session);
+        // Al arrancar sin internet llega INITIAL_SESSION con null aunque la sesión siga guardada.
+        const stored = session || event === "SIGNED_OUT" ? null : await readStoredSession();
+        applySession(session ?? stored);
         if (session) setSessionNetworkError(false);
+        else if (stored) setSessionNetworkError(true);
         setLoading(false);
       })();
     });

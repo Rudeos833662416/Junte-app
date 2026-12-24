@@ -1,6 +1,7 @@
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { AppState, type AppStateStatus } from "react-native";
 import { subscribeNetworkState, type NetworkState } from "@/lib/network-state";
+import { renewSessionAfterReconnect } from "@/lib/supabase";
 
 type AppRefreshContextValue = {
   revision: number;
@@ -50,7 +51,8 @@ export function AppRefreshProvider({ children }: { children: ReactNode }) {
       }
       if (state === "online" && wasOfflineRef.current) {
         wasOfflineRef.current = false;
-        refreshNow();
+        // Primero la sesión: sin ella el servidor respondería listas vacías.
+        void renewSessionAfterReconnect().finally(refreshNow);
       }
     });
   }, [refreshNow]);

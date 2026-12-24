@@ -5,15 +5,15 @@ import {
   FlatList,
   Pressable,
   Text,
-  TextInput,
   View,
   Linking,
-  Platform,
 } from "react-native";
 import { Image as ExpoImage } from "expo-image";
 import { router, useFocusEffect } from "expo-router";
 import * as ImagePicker from "expo-image-picker";
 import * as ImageManipulator from "expo-image-manipulator";
+import { FormScrollView } from "@/components/form-scroll-view";
+import { FormTextInput } from "@/components/form-text-input";
 import { ScreenContainer } from "@/components/screen-container";
 import { useAuth } from "@/hooks/use-auth";
 import { useColors } from "@/hooks/use-colors";
@@ -400,7 +400,7 @@ export default function AdminVenuesScreen() {
         {mode === "create" ? "Nuevo local" : "Editar local"}
       </Text>
       <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 4 }}>Nombre *</Text>
-      <TextInput
+      <FormTextInput
         value={form.name}
         onChangeText={(v) => setField("name", v)}
         placeholder="Nombre del local"
@@ -408,7 +408,7 @@ export default function AdminVenuesScreen() {
         style={inputStyle}
       />
       <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 4 }}>Descripción</Text>
-      <TextInput
+      <FormTextInput
         value={form.description}
         onChangeText={(v) => setField("description", v)}
         placeholder="Descripción"
@@ -425,7 +425,7 @@ export default function AdminVenuesScreen() {
         ))}
       </View>
       <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 4 }}>Horario visible</Text>
-      <TextInput value={form.openingHours} onChangeText={(v) => setField("openingHours", v)} placeholder="18:00–02:00" placeholderTextColor={colors.muted} style={inputStyle} />
+      <FormTextInput value={form.openingHours} onChangeText={(v) => setField("openingHours", v)} placeholder="18:00–02:00" placeholderTextColor={colors.muted} style={inputStyle} />
       <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 4 }}>Estado actual</Text>
       <View style={{ flexDirection: "row", gap: 8, marginBottom: 10 }}>
         {[['open', 'Abierto'], ['closed', 'Cerrado'], ['unknown', 'Sin horario']].map(([value, label]) => (
@@ -433,9 +433,9 @@ export default function AdminVenuesScreen() {
         ))}
       </View>
       <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 4 }}>Calificación (0–5)</Text>
-      <TextInput value={form.rating} onChangeText={(v) => setField("rating", v)} placeholder="4.8" keyboardType="decimal-pad" placeholderTextColor={colors.muted} style={inputStyle} />
+      <FormTextInput value={form.rating} onChangeText={(v) => setField("rating", v)} placeholder="4.8" keyboardType="decimal-pad" placeholderTextColor={colors.muted} style={inputStyle} />
       <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 4 }}>Promoción activa</Text>
-      <TextInput value={form.promotion} onChangeText={(v) => setField("promotion", v)} placeholder="2x1 en cócteles" placeholderTextColor={colors.muted} style={inputStyle} />
+      <FormTextInput value={form.promotion} onChangeText={(v) => setField("promotion", v)} placeholder="2x1 en cócteles" placeholderTextColor={colors.muted} style={inputStyle} />
       <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 4 }}>Dirección (autocompletar)</Text>
       <AddressAutocomplete
         value={form.address}
@@ -452,7 +452,7 @@ export default function AdminVenuesScreen() {
         placeholder="Buscar dirección o nombre del local"
       />
       <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 4 }}>Ciudad</Text>
-      <TextInput
+      <FormTextInput
         value={form.city}
         onChangeText={(v) => setField("city", v)}
         placeholder="Ciudad"
@@ -460,7 +460,7 @@ export default function AdminVenuesScreen() {
         style={inputStyle}
       />
       <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 4 }}>Sitio web</Text>
-      <TextInput
+      <FormTextInput
         value={form.website}
         onChangeText={(v) => setField("website", v)}
         placeholder="https://"
@@ -470,15 +470,15 @@ export default function AdminVenuesScreen() {
         style={inputStyle}
       />
       <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 4 }}>Facebook (URL)</Text>
-      <TextInput value={form.facebook} onChangeText={(v) => setField("facebook", v)} placeholder="https://facebook.com/..." autoCapitalize="none" keyboardType="url" placeholderTextColor={colors.muted} style={inputStyle} />
+      <FormTextInput value={form.facebook} onChangeText={(v) => setField("facebook", v)} placeholder="https://facebook.com/..." autoCapitalize="none" keyboardType="url" placeholderTextColor={colors.muted} style={inputStyle} />
       <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 4 }}>Instagram (URL)</Text>
-      <TextInput value={form.instagram} onChangeText={(v) => setField("instagram", v)} placeholder="https://instagram.com/..." autoCapitalize="none" keyboardType="url" placeholderTextColor={colors.muted} style={inputStyle} />
+      <FormTextInput value={form.instagram} onChangeText={(v) => setField("instagram", v)} placeholder="https://instagram.com/..." autoCapitalize="none" keyboardType="url" placeholderTextColor={colors.muted} style={inputStyle} />
       <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 4 }}>TikTok (URL)</Text>
-      <TextInput value={form.tiktok} onChangeText={(v) => setField("tiktok", v)} placeholder="https://tiktok.com/@..." autoCapitalize="none" keyboardType="url" placeholderTextColor={colors.muted} style={inputStyle} />
+      <FormTextInput value={form.tiktok} onChangeText={(v) => setField("tiktok", v)} placeholder="https://tiktok.com/@..." autoCapitalize="none" keyboardType="url" placeholderTextColor={colors.muted} style={inputStyle} />
       <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 4 }}>WhatsApp (con código de país)</Text>
-      <TextInput value={form.whatsapp} onChangeText={(v) => setField("whatsapp", v)} placeholder="+58 412 123 4567" autoCapitalize="none" keyboardType="phone-pad" placeholderTextColor={colors.muted} style={inputStyle} />
+      <FormTextInput value={form.whatsapp} onChangeText={(v) => setField("whatsapp", v)} placeholder="+58 412 123 4567" autoCapitalize="none" keyboardType="phone-pad" placeholderTextColor={colors.muted} style={inputStyle} />
       <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 4 }}>Ranking (1–99)</Text>
-      <TextInput
+      <FormTextInput
         value={form.rank}
         onChangeText={(v) => setField("rank", v)}
         placeholder="Ej. 1"
@@ -489,7 +489,7 @@ export default function AdminVenuesScreen() {
       <View style={{ flexDirection: "row", gap: 8 }}>
         <View style={{ flex: 1 }}>
           <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 4 }}>Latitud</Text>
-          <TextInput
+          <FormTextInput
             value={form.latitude}
             onChangeText={(v) => setField("latitude", v)}
             placeholder="10.48"
@@ -500,7 +500,8 @@ export default function AdminVenuesScreen() {
         </View>
         <View style={{ flex: 1 }}>
           <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 4 }}>Longitud</Text>
-          <TextInput
+          <FormTextInput
+            last
             value={form.longitude}
             onChangeText={(v) => setField("longitude", v)}
             placeholder="-66.90"
@@ -567,12 +568,12 @@ export default function AdminVenuesScreen() {
   }
 
   return (
-    <ScreenContainer className="p-4" keyboardAware>
+    <ScreenContainer className="p-4">
         <FlatList
         data={venues}
         keyExtractor={(item) => String(item.id)}
         keyboardShouldPersistTaps="handled"
-        keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
+        renderScrollComponent={(props) => <FormScrollView {...props} />}
         contentContainerStyle={{ paddingBottom: 48, gap: 12, paddingTop: creating ? 12 : 0 }}
         ListHeaderComponent={
           <>

@@ -1,8 +1,10 @@
-import { ActivityIndicator, Alert, Pressable, RefreshControl, ScrollView, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Alert, Pressable, RefreshControl, Text, View } from "react-native";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { SecureMediaViewer } from "@/components/secure-media-viewer";
 import { ThoughtBubble } from "@/components/thought-bubble";
+import { FormScrollView } from "@/components/form-scroll-view";
+import { FormTextInput } from "@/components/form-text-input";
 import { ScreenContainer } from "@/components/screen-container";
 import { useColors } from "@/hooks/use-colors";
 import { useAuth } from "@/hooks/use-auth";
@@ -287,8 +289,8 @@ export default function PublicProfileScreen() {
   const isOutgoingPending = Boolean(isPending && friendship && userId && friendship.user_id === userId);
 
   return (
-    <ScreenContainer className="p-5" keyboardAware>
-      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingBottom: 36 }} showsVerticalScrollIndicator={false} refreshControl={<RefreshControl refreshing={isRefreshing} onRefresh={() => void handleRefresh()} tintColor={colors.primary} colors={[colors.primary]} />} >
+    <ScreenContainer className="p-5">
+      <FormScrollView contentContainerStyle={{ paddingBottom: 36 }} refreshControl={<RefreshControl refreshing={isRefreshing} onRefresh={() => void handleRefresh()} tintColor={colors.primary} colors={[colors.primary]} />} >
         <Pressable
           onPress={() => router.back()}
           accessibilityRole="button"
@@ -362,7 +364,10 @@ export default function PublicProfileScreen() {
             {!isSelf ? (
               <>
                 {!isAccepted && !isPending && !isBlocked ? (
-                  <TextInput
+                  <FormTextInput
+                    last
+                    returnKeyType="send"
+                    onSubmit={() => void sendFriendRequest()}
                     value={requestMessage}
                     onChangeText={setRequestMessage}
                     placeholder="Escribe un saludo (opcional)"
@@ -478,7 +483,7 @@ export default function PublicProfileScreen() {
             </Text>
           </View>
         </View>
-      </ScrollView>
+      </FormScrollView>
       <SecureMediaViewer uri={viewerUri} onClose={() => setViewerUri(null)} secure />
     </ScreenContainer>
   );

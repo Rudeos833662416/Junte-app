@@ -1,3 +1,5 @@
+import { FormScrollView } from "@/components/form-scroll-view";
+import { FormTextInput } from "@/components/form-text-input";
 import { ScreenContainer } from "@/components/screen-container";
 import { IconSymbol } from "@/components/ui/icon-symbol";
 import { useColors } from "@/hooks/use-colors";
@@ -6,7 +8,7 @@ import { BrandBackdrop } from "@/components/brand-backdrop";
 import { useThemeContext } from "@/lib/theme-provider";
 import { useState } from "react";
 import * as WebBrowser from "expo-web-browser";
-import { ActivityIndicator, Alert, Image, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Alert, Image, Platform, Pressable, Text, View } from "react-native";
 
 if (Platform.OS === "web") {
   WebBrowser.maybeCompleteAuthSession();
@@ -102,9 +104,9 @@ export default function LoginScreen() {
   };
 
   return (
-    <ScreenContainer edges={["top", "bottom", "left", "right"]} className="px-6" keyboardAware>
+    <ScreenContainer edges={["top", "bottom", "left", "right"]} className="px-6">
       <BrandBackdrop>
-      <ScrollView contentContainerStyle={{ flexGrow: 1, paddingVertical: 40, paddingBottom: 56, justifyContent: "center" }} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+      <FormScrollView contentContainerStyle={{ flexGrow: 1, paddingVertical: 40, paddingBottom: 56, justifyContent: "center" }}>
         <View className="items-center">
           <Image
             source={colorScheme === "light" ? require("@/assets/brand/wordmark-light.png") : require("@/assets/brand/wordmark-dark.png")}
@@ -121,7 +123,7 @@ export default function LoginScreen() {
         <View className="gap-4">
 
           {mode === "signup" ? (
-            <TextInput
+            <FormTextInput
               accessibilityLabel="Nombre"
               value={name}
               onChangeText={setName}
@@ -132,7 +134,7 @@ export default function LoginScreen() {
               style={{ borderColor: colors.border }}
             />
           ) : null}
-          <TextInput
+          <FormTextInput
             accessibilityLabel="Email"
             value={email}
             onChangeText={setEmail}
@@ -145,7 +147,9 @@ export default function LoginScreen() {
             style={{ borderColor: colors.border }}
           />
           <View className="relative">
-            <TextInput
+            <FormTextInput
+              last
+              onSubmit={() => { if (!isSubmitting) void handleSubmit(); }}
               accessibilityLabel="Contraseña"
               value={password}
               onChangeText={setPassword}
@@ -235,7 +239,7 @@ export default function LoginScreen() {
             </Text>
           </Pressable>
         </View>
-      </ScrollView>
+      </FormScrollView>
       </BrandBackdrop>
     </ScreenContainer>
   );

@@ -159,11 +159,11 @@ export function SideMenu({ visible, onClose }: { visible: boolean; onClose: () =
         <Pressable style={{ flex: 1, backgroundColor: "rgba(0,0,0,0.45)" }} onPress={onClose} accessibilityLabel="Cerrar menú" />
       </View>
       {isConfirmingDelete ? (
-        <KeyboardSafeView modal gap={24} style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, justifyContent: "center", padding: 24, backgroundColor: "rgba(0,0,0,0.62)" }}>
+        <KeyboardSafeView modal gap={24} bottomInset={24} style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, justifyContent: "center", padding: 24, backgroundColor: "rgba(0,0,0,0.62)" }}>
           <View style={{ borderRadius: 20, padding: 20, backgroundColor: colors.surface }}>
             <Text style={{ fontSize: 18, fontWeight: "800", color: colors.foreground }}>¿Eliminar tu cuenta?</Text>
             <Text style={{ marginTop: 8, fontSize: 13, lineHeight: 19, color: colors.muted }}>Es permanente: se borran tu perfil, amistades, historias, mensajes y notificaciones. Escribe ELIMINAR para confirmar.</Text>
-            <TextInput accessibilityLabel="Escribe ELIMINAR para confirmar" value={deleteConfirmation} onChangeText={setDeleteConfirmation} autoCapitalize="characters" editable={!isDeletingAccount} placeholder="ELIMINAR" placeholderTextColor={colors.muted} style={{ marginTop: 14, borderWidth: 1, borderColor: colors.border, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 10, color: colors.foreground }} />
+            <TextInput accessibilityLabel="Escribe ELIMINAR para confirmar" value={deleteConfirmation} onChangeText={setDeleteConfirmation} autoCapitalize="characters" returnKeyType="done" editable={!isDeletingAccount} placeholder="ELIMINAR" placeholderTextColor={colors.muted} style={{ marginTop: 14, borderWidth: 1, borderColor: colors.border, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 10, color: colors.foreground }} />
             <View style={{ marginTop: 16, flexDirection: "row", justifyContent: "flex-end", gap: 24 }}>
               <Pressable disabled={isDeletingAccount} onPress={() => setIsConfirmingDelete(false)} style={{ minHeight: 44, justifyContent: "center" }}>
                 <Text style={{ fontWeight: "700", color: colors.foreground }}>Cancelar</Text>

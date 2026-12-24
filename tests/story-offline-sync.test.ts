@@ -87,7 +87,7 @@ describe("cola de Estados: sin conexión", () => {
     queue.resume();
     await queue.waitForIdle();
     expect(executor).not.toHaveBeenCalled();
-    expect(queue.getSnapshot()[job.id]).toMatchObject({ status: "failed", retryable: false });
+    expect(queue.getSnapshot()[job.id]).toMatchObject({ status: "failed", retryable: true });
     expect(await queue.retryRetryable()).toBe(0);
   });
 

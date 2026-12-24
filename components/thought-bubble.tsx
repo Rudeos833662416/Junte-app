@@ -1,7 +1,8 @@
-import { Modal, Pressable, Text, TextInput, View, StyleSheet } from "react-native";
+import { Keyboard, Modal, Pressable, Text, TextInput, View, StyleSheet } from "react-native";
 import { useEffect, useState } from "react";
 import { KeyboardSafeView } from "@/components/keyboard-safe-view";
 import { useColors } from "@/hooks/use-colors";
+import { dismissKeyboardOr } from "@/lib/dismiss-keyboard";
 
 /** Límite al guardar (DB); la UI no recorta el texto en pantalla. */
 export const THOUGHT_MAX = 280;
@@ -91,9 +92,9 @@ export function ThoughtBubble({
 
       <Modal visible={open} transparent animationType="fade" onRequestClose={() => setOpen(false)}>
         <KeyboardSafeView modal>
-        <Pressable style={styles.modalBackdrop} onPress={() => setOpen(false)}>
+        <Pressable style={styles.modalBackdrop} onPress={() => dismissKeyboardOr(() => setOpen(false))}>
           <Pressable
-            onPress={(e) => e.stopPropagation()}
+            onPress={() => Keyboard.dismiss()}
             style={[styles.modalCard, { backgroundColor: colors.background, borderColor: colors.border }]}
           >
             <Text style={{ color: colors.foreground, fontSize: 18, fontWeight: "800", marginBottom: 8 }}>

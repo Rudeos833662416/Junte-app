@@ -1,11 +1,13 @@
-import { Alert, ActivityIndicator, RefreshControl, ScrollView, Text, TextInput, View, Pressable, Platform } from "react-native";
+import { Alert, ActivityIndicator, RefreshControl, Text, View, Pressable, Platform } from "react-native";
+import { FormScrollView } from "@/components/form-scroll-view";
+import { FormTextInput } from "@/components/form-text-input";
 import { ScreenContainer } from "@/components/screen-container";
 import { useColors } from "@/hooks/use-colors";
 import { useAuth } from "@/hooks/use-auth";
 import { useAppRefresh } from "@/lib/app-refresh";
 import { mapProfileAvatarLoader } from "@/lib/map-profile-avatar-client";
 import { supabase } from "@/lib/supabase";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { IconSymbol } from "@/components/ui/icon-symbol";
 import * as Haptics from "expo-haptics";
 import * as ImagePicker from "expo-image-picker";
@@ -14,6 +16,7 @@ import { Image as ExpoImage } from "expo-image";
 import { uploadUriToStorage, verifyPublicStorageUrl } from "@/lib/media-upload";
 import { ThoughtBubble, THOUGHT_MAX } from "@/components/thought-bubble";
 import { AVATAR_CACHE_POLICY, avatarSource } from "@/lib/avatar-cache";
+import { loadOwnProfile, peekOwnProfile, saveOwnProfile, type OwnProfile } from "@/lib/own-profile-cache";
 
 type UploadKind = "avatar" | "cover";
 type UploadState = { kind: UploadKind; progress: number; message: string };
@@ -51,7 +54,7 @@ export default function ProfileScreen() {
   const colors = useColors();
   const { user, loading: authLoading } = useAuth({ autoFetch: true });
   const { revision } = useAppRefresh();
-  const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
+  const [avatarUrl, setAvatarUrl] = useState<string | null>(() => peekOwnProfile(user?.id)?.avatarUrl ?? null);
   const [coverUrl, setCoverUrl] = useState<string | null>(null);
   const [uploadState, setUploadState] = useState<UploadState | null>(null);
   const [uploadNotice, setUploadNotice] = useState<string | null>(null);
@@ -64,38 +67,48 @@ export default function ProfileScreen() {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
+  const hydratedForRef = useRef<string | null>(null);
+  const applyProfile = useCallback((profile: Partial<OwnProfile>) => {
+    setProfileName(profile.name || user?.name || user?.email?.split("@")[0] || "");
+    setNameLastChangedAt(profile.nameLastChangedAt ?? null);
+    setBio(profile.bio ?? "");
+    setAvatarUrl(profile.avatarUrl ?? null);
+    setCoverUrl(profile.coverUrl ?? null);
+  }, [user]);
+
   const fetchProfileData = useCallback(async () => {
     if (!user) return;
     try {
       setLoadError(null);
+      // Primero lo guardado en el teléfono: sin internet es lo único que habrá.
+      const stored = await loadOwnProfile(user.id);
+      if (stored && hydratedForRef.current !== user.id) applyProfile(stored);
+      hydratedForRef.current = user.id;
       const { data: profileData, error: profileError } = await supabase
         .from("profiles")
         .select("name, bio, avatar_url, cover_url, last_name_changed_at")
         .eq("id", user.id)
         .maybeSingle();
-      if (!profileError) {
-        setProfileName(profileData?.name?.trim() || user.name || user.email?.split("@")[0] || "");
-        setNameLastChangedAt(profileData?.last_name_changed_at ?? null);
-        setBio(profileData?.bio?.trim() || "");
-        setAvatarUrl(profileData?.avatar_url ?? null);
-        setCoverUrl(profileData?.cover_url ?? null);
-      } else {
-        const { data: legacyProfile } = await supabase
-          .from("profiles")
-          .select("name, avatar_url, cover_url")
-          .eq("id", user.id)
-          .maybeSingle();
-        setProfileName(legacyProfile?.name?.trim() || user.name || user.email?.split("@")[0] || "");
-        setNameLastChangedAt(null);
-        setBio("");
-        setAvatarUrl(legacyProfile?.avatar_url ?? null);
-        setCoverUrl(legacyProfile?.cover_url ?? null);
+      if (profileError || !profileData) {
+        // Sin red (o con la sesión aún sin renovar) no llega la fila: se conserva lo que ya se ve.
+        if (stored) return;
+        applyProfile({});
+        throw new Error("No se pudo cargar tu perfil. Revisa tu conexión.");
       }
+      const profile: OwnProfile = {
+        name: profileData.name?.trim() || "",
+        bio: profileData.bio?.trim() || "",
+        avatarUrl: profileData.avatar_url ?? null,
+        coverUrl: profileData.cover_url ?? null,
+        nameLastChangedAt: profileData.last_name_changed_at ?? null,
+      };
+      applyProfile(profile);
+      await saveOwnProfile(user.id, profile);
     } catch (error) {
-      console.error("Error loading profile data:", error);
+      console.warn("Error loading profile data:", error);
       setLoadError(error instanceof Error ? error.message : "No se pudo cargar tu perfil.");
     }
-  }, [user]);
+  }, [applyProfile, user]);
 
   useEffect(() => {
     void fetchProfileData();
@@ -161,9 +174,13 @@ export default function ProfileScreen() {
       const bustedUrl = `${publicUrl}${publicUrl.includes("?") ? "&" : "?"}t=${Date.now()}`;
       if (kind === "avatar") {
         setAvatarUrl(bustedUrl);
+        void saveOwnProfile(user.id, { avatarUrl: publicUrl });
         mapProfileAvatarLoader.invalidate(user.id);
       }
-      else setCoverUrl(bustedUrl);
+      else {
+        setCoverUrl(bustedUrl);
+        void saveOwnProfile(user.id, { coverUrl: publicUrl });
+      }
       const previousReference = parseStorageReference(previousUrl);
       const safePreviousPrefix = `${user.id}/profile/${kind}_`;
       if (
@@ -260,11 +277,9 @@ export default function ProfileScreen() {
   const email = user?.email || "";
 
   return (
-    <ScreenContainer className="px-5 pt-3" keyboardAware>
-        <ScrollView
-          keyboardShouldPersistTaps="handled"
+    <ScreenContainer className="px-5 pt-3">
+        <FormScrollView
           contentContainerStyle={{ flexGrow: 1, paddingBottom: 48 }}
-          showsVerticalScrollIndicator={false}
           refreshControl={<RefreshControl refreshing={isRefreshing} onRefresh={() => void handleRefresh()} tintColor={colors.primary} colors={[colors.primary]} />}
         >
           <View
@@ -280,7 +295,7 @@ export default function ProfileScreen() {
               <View className="relative h-44 w-full bg-midnight">
                 {coverUrl ? (
                   <ExpoImage
-                    source={{ uri: coverUrl }}
+                    source={avatarSource(coverUrl)}
                     style={{ width: "100%", height: "100%" }}
                     contentFit="cover"
                     cachePolicy="memory-disk"
@@ -327,7 +342,9 @@ export default function ProfileScreen() {
 
               {isEditingName ? (
                 <View className="mt-3 w-full flex-row items-center gap-2">
-                  <TextInput
+                  <FormTextInput
+                    last
+                    onSubmit={() => { if (!isSavingName) void handleSaveName(); }}
                     value={nameDraft}
                     onChangeText={setNameDraft}
                     maxLength={20}
@@ -392,7 +409,7 @@ export default function ProfileScreen() {
             </View>
           </View>
 
-        </ScrollView>
+        </FormScrollView>
     </ScreenContainer>
   );
 }

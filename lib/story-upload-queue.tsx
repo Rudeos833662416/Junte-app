@@ -38,6 +38,8 @@ export type StoryUploadJob = StoryUploadJobInput & {
 
 /** Intentos automáticos máximos por publicación antes de pedir ayuda al usuario. */
 export const MAX_AUTO_UPLOAD_ATTEMPTS = 6;
+/** Cada cuánto se reintentan los envíos pendientes con la app abierta. */
+const NETWORK_RETRY_INTERVAL_MS = 30_000;
 /** Un Estado dura 24 h desde que se crea; un envío más viejo ya no tiene sentido publicarlo. */
 export const STORY_LIFETIME_MS = 24 * 60 * 60 * 1000;
 /** Dos envíos idénticos dentro de esta ventana se consideran un doble toque. */
@@ -202,11 +204,13 @@ export class StoryUploadQueue {
    * (sin red, 5xx, tiempo agotado). Devuelve cuántos reencoló. Los fallos que requieren elegir
    * de nuevo el archivo (retryable === false) y los vencidos no se tocan.
    */
-  async retryRetryable() {
+  async retryRetryable({ connectionRecovered = false }: { connectionRecovered?: boolean } = {}) {
     await this.hydrate();
     let requeued = 0;
     for (const job of this.jobs.values()) {
       if (job.status !== "failed" || job.retryable !== true) continue;
+      // Los intentos gastados con mala señal no cuentan cuando vuelve internet.
+      if (connectionRecovered) job.attempts = 0;
       if ((job.attempts ?? 0) >= MAX_AUTO_UPLOAD_ATTEMPTS) continue;
       if (this.isExpired(job)) continue;
       job.status = "queued";
@@ -288,8 +292,9 @@ export class StoryUploadQueue {
         if (!next) break;
         if (this.isExpired(next)) {
           next.status = "failed";
-          next.retryable = false;
-          next.error = "El estado venció antes de publicarse. Vuelve a crearlo.";
+          // No se reencola solo (retryRetryable descarta los vencidos), pero se puede publicar a mano como nuevo.
+          next.retryable = true;
+          next.error = "Pasaron 24 horas sin internet. Toca Reintentar para publicarlo ahora.";
           next.updatedAt = this.now();
           await this.persist();
           this.emit();
@@ -388,11 +393,23 @@ export function StoryUploadQueueProvider({ children }: { children: ReactNode }) 
       removeNetwork = subscribeNetworkState((state) => {
         const recovered = state === "online" && previous !== "online";
         previous = state;
-        if (recovered) void queue.retryRetryable().then(() => queue.resume());
+        if (!recovered) return;
+        void import("./supabase")
+          .then(({ renewSessionAfterReconnect }) => renewSessionAfterReconnect())
+          .catch(() => undefined)
+          .then(() => queue.retryRetryable({ connectionRecovered: true }))
+          .then(() => queue.resume());
       });
     }).catch(() => undefined);
+    // Con señal intermitente Android no siempre avisa del cambio de red: se vuelve a intentar cada cierto tiempo.
+    const retryTimer = setInterval(() => {
+      if (queue.list().some((job) => job.status === "queued" || job.status === "failed")) {
+        void queue.retryRetryable().then(() => queue.resume());
+      }
+    }, NETWORK_RETRY_INTERVAL_MS);
     return () => {
       cancelled = true;
+      clearInterval(retryTimer);
       removeAppState?.();
       removeNetwork?.();
     };
