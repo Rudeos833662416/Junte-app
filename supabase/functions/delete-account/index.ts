@@ -43,7 +43,7 @@ Deno.serve(async (request: Request) => {
 
   const userId = authData.user.id;
   try {
-    await Promise.all([removeUserFiles("profiles", userId), removeUserFiles("stories", userId)]);
+    await Promise.all([removeUserFiles("profiles", userId), removeUserFiles("stories", userId), removeUserFiles("junte-media", userId)]);
     const { error: deleteError } = await supabase.auth.admin.deleteUser(userId);
     if (deleteError) throw deleteError;
     return new Response(JSON.stringify({ success: true }), { status: 200, headers: corsHeaders });

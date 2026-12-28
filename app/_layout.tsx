@@ -7,6 +7,7 @@ import * as SystemUI from "expo-system-ui";
 import { Component, useCallback, useEffect, useMemo, useRef, useState, type ErrorInfo, type ReactNode } from "react";
 import { ActivityIndicator, Platform, Pressable, Text, View } from "react-native";
 import { useAuth } from "@/hooks/use-auth";
+import { useJunteOutbox, usePendingJunteInvite } from "@/hooks/use-juntes";
 import { useColors } from "@/hooks/use-colors";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
@@ -185,6 +186,8 @@ export default function RootLayout() {
 function AuthGate() {
   const { user, loading, sessionNetworkError } = useAuth();
   useChatDeliveryReceipts(user?.id);
+  useJunteOutbox(user?.id);
+  usePendingJunteInvite(user?.id);
   const router = useRouter();
   const segments = useSegments();
   const colors = useColors();
@@ -248,6 +251,8 @@ function AuthGate() {
           postId?: string;
           storyId?: string;
           storyUserId?: string;
+          junteId?: string;
+          activityType?: string;
           screen?: string;
           actionToken?: string;
         };

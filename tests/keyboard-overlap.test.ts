@@ -52,10 +52,12 @@ describe("cobertura en toda la app", () => {
 
   it("toda pantalla con campo de texto usa la protección común", () => {
     // Campos sueltos: los protege la pantalla que los contiene.
-    const fragments = ["components/chat-composer-input.tsx", "components/address-autocomplete.tsx", "components/form-text-input.tsx"];
+    const fragments = ["components/chat-composer-input.tsx", "components/address-autocomplete.tsx", "components/form-text-input.tsx", "components/juntes/junte-form.tsx"];
+    // <Sheet> (components/juntes/ui.tsx) es una hoja modal que ya lleva KeyboardSafeView dentro.
+    expect(readFileSync("components/juntes/ui.tsx", "utf8")).toContain("<KeyboardSafeView modal");
     const unprotected = files
       .filter(({ path, source }) => /<(TextInput|FormTextInput|ChatComposerInput|AddressAutocomplete)\b/.test(source) && !fragments.includes(path))
-      .filter(({ source }) => !/<KeyboardSafeView\b|<FormScrollView\b|\bkeyboardAware>/.test(source))
+      .filter(({ source }) => !/<KeyboardSafeView\b|<FormScrollView\b|<Sheet\b|\bkeyboardAware>/.test(source))
       .map(({ path }) => path);
     expect(unprotected).toEqual([]);
   });

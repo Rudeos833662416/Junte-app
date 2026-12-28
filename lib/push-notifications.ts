@@ -21,6 +21,7 @@ let registrationEpoch = 0;
 let lastDeviceToken: string | null = null;
 let activeChatId: string | null = null;
 let activeStoryUserId: string | null = null;
+let activeJunteId: string | null = null;
 const handledNotificationResponses = new Set<string>();
 
 export function claimNotificationResponseKey(key: string): boolean {
@@ -50,6 +51,10 @@ export function setActiveChatId(chatId: string | null) {
   activeChatId = chatId;
 }
 
+export function setActiveJunteId(junteId: string | null) {
+  activeJunteId = junteId;
+}
+
 export function setActiveStoryUserId(userId: string | null) {
   activeStoryUserId = userId;
 }
@@ -60,7 +65,7 @@ export async function dismissChatNotificationsForPeer(peerId: string | null | un
     const presented = await Notifications.getPresentedNotificationsAsync();
     const matching = presented.filter((item) => {
       const data = (item.request.content.data ?? {}) as Record<string, unknown>;
-      const candidates = [data.senderId, data.peerId, data.chatId, data.actorId];
+      const candidates = [data.senderId, data.peerId, data.chatId, data.actorId, data.junteId];
       return candidates.some((value) => value != null && String(value) === peerId);
     });
     await Promise.all(
@@ -196,15 +201,16 @@ export function setupNotificationHandler() {
   try {
     Notifications.setNotificationHandler({
       handleNotification: async (notification) => {
-        const data = notification.request.content.data as { screen?: string; senderId?: string; chatId?: string; storyUserId?: string };
+        const data = notification.request.content.data as { screen?: string; senderId?: string; chatId?: string; storyUserId?: string; junteId?: string };
         const incomingChatId = data.chatId ?? data.senderId;
         const isActiveChat = data.screen === "chat" && Boolean(incomingChatId && incomingChatId === activeChatId);
         const isActiveStory = data.screen === "stories" && Boolean(data.storyUserId && data.storyUserId === activeStoryUserId);
+        const isActiveJunte = data.screen === "junte" && Boolean(data.junteId && data.junteId === activeJunteId);
         return {
-        shouldShowBanner: !isActiveChat && !isActiveStory,
-        shouldShowList: !isActiveChat && !isActiveStory,
-        shouldPlaySound: !isActiveChat && !isActiveStory,
-        shouldSetBadge: !isActiveChat && !isActiveStory,
+        shouldShowBanner: !isActiveChat && !isActiveStory && !isActiveJunte,
+        shouldShowList: !isActiveChat && !isActiveStory && !isActiveJunte,
+        shouldPlaySound: !isActiveChat && !isActiveStory && !isActiveJunte,
+        shouldSetBadge: !isActiveChat && !isActiveStory && !isActiveJunte,
         };
       },
     });

@@ -12,6 +12,7 @@ export type NotificationRouteData = {
   storyUserId?: string;
   friendshipId?: string;
   venueId?: string;
+  junteId?: string;
   focusLat?: string;
   focusLng?: string;
 };
@@ -23,6 +24,11 @@ export type NotificationRoute =
 /** Converts a push payload into one deterministic in-app destination. */
 export function routeForNotification(data: NotificationRouteData): NotificationRoute {
   const screen = String(data.screen ?? "").toLowerCase();
+
+  if (screen === "junte") {
+    // Una invitación se acepta desde la lista; el resto abre el grupo.
+    return data.junteId && data.activityType !== "junte_invite" ? { pathname: `/juntes/${data.junteId}` } : { pathname: "/juntes" };
+  }
 
   if (screen === "chat" || data.directMessageId) {
     const peerId = data.peerId ?? data.chatId ?? data.senderId;

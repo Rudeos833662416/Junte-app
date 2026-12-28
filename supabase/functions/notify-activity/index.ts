@@ -131,6 +131,43 @@ async function canReceiveCheckin(checkinId: number | string, actorId: string, re
   return !permissionError && allowed === true;
 }
 
+// Avisos de Juntes: llegan por notification_outbox sin fila en activities. Se envía lo que hay guardado
+// en la cola, nunca lo que diga la petición, así nadie puede fabricar avisos llamando a esta función.
+async function deliverJuntePush(outboxId: string) {
+  const { data: outbox, error: outboxError } = await supabase.from("notification_outbox").select("payload, status").eq("id", outboxId).maybeSingle();
+  if (outboxError) throw outboxError;
+  const record = outbox?.payload;
+  if (!record || outbox.status === "dispatched" || !String(record.type ?? "").startsWith("junte_")) return Response.json({ skipped: true, reason: "junte_push_not_pending" });
+  const { data: tokens, error: tokensError } = await supabase.from("push_tokens").select("id, expo_push_token").eq("user_id", record.recipient_id).not("installation_id", "is", null).not("expo_push_token", "is", null);
+  if (tokensError) throw tokensError;
+  const deliveryKey = `junte:${outboxId}`;
+  let claimed: any[] = [];
+  if (tokens?.length) {
+    const { data: claims, error: claimError } = await supabase.from("activity_push_deliveries").upsert(tokens.map((token) => ({ delivery_key: deliveryKey, token_id: token.id })), { onConflict: "delivery_key,token_id", ignoreDuplicates: true }).select("token_id");
+    if (claimError) throw claimError;
+    claimed = tokens.filter((token) => claims?.some((claim) => claim.token_id === token.id));
+  }
+  if (claimed.length) {
+    try {
+      const response = await fetch("https://exp.host/--/api/v2/push/send", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(claimed.map((token) => ({
+        to: token.expo_push_token, priority: "high", sound: "default", title: record.title, body: record.body,
+        channelId: record.type === "junte_message" ? CHAT_PUSH_CHANNEL_ID : DEFAULT_PUSH_CHANNEL_ID,
+        data: { screen: "junte", activityType: record.type, junteId: record.junte_id, notificationId: deliveryKey },
+      }))) });
+      if (!response.ok) throw new Error(`Expo push ${response.status}`);
+      const tickets = (await response.json())?.data ?? [];
+      const invalid = claimed.filter((_, index) => tickets[index]?.details?.error === "DeviceNotRegistered").map((token) => token.id);
+      if (invalid.length) await supabase.from("push_tokens").delete().in("id", invalid);
+    } catch (error) {
+      // No salió: se libera la reserva para que el reintento de la cola pueda enviarlo.
+      await supabase.from("activity_push_deliveries").delete().eq("delivery_key", deliveryKey).in("token_id", claimed.map((token) => token.id));
+      throw error;
+    }
+  }
+  await supabase.from("notification_outbox").update({ status: "dispatched", dispatched_at: new Date().toISOString(), locked_at: null, locked_by: null, last_error: null }).eq("id", outboxId);
+  return Response.json({ sent: claimed.length, activityType: record.type });
+}
+
 Deno.serve(async (request) => {
   if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
   if (!serviceRoleKey) return Response.json({ error: "Missing Supabase service role configuration" }, { status: 500 });
@@ -138,6 +175,7 @@ Deno.serve(async (request) => {
   try {
     const payload = await request.json(); const outboxId = typeof payload.outbox_id === "string" ? payload.outbox_id : null; claimedOutboxId = outboxId; const activity = payload.record ?? payload.new ?? payload;
     const activityType = activity.type ?? (activity.sender_id && activity.body ? "direct_message" : undefined);
+    if (outboxId && String(activityType ?? "").startsWith("junte_")) return await deliverJuntePush(outboxId);
     const recipientId = activity.recipient_id as string | undefined; const actorId = (activity.actor_id ?? activity.sender_id) as string | undefined;
     const supportedTypes = ["check_in", "friend_request", "reaction_story", "direct_message", "official_post", "story_new", "comment_reply"];
     if (!recipientId || !actorId || !supportedTypes.includes(activityType)) return Response.json({ skipped: true, reason: "unsupported_activity" });

@@ -9,6 +9,7 @@ import { describeStorageRejection, isStorageClientDuplicate, isStorageDuplicate,
 import { assertMediaReadable, normalizeStoryMediaError, StoryMediaError } from "@/lib/story-media-staging";
 
 export type VerifiedMediaKind = "image" | "video";
+type PrivateMediaBucket = "chat-audio" | "chat-media" | "junte-media";
 export const STORAGE_CACHE_CONTROL = "31536000";
 export type ImageUploadKind = "avatar" | "cover" | "story" | "feed" | "generic";
 
@@ -139,14 +140,14 @@ function cachedMediaName(bucket: string, path: string) {
 }
 
 /** Ruta estable en disco (debe coincidir con prefetch del chat). */
-export function chatMediaLocalUri(bucket: "chat-audio" | "chat-media", mediaPath: string) {
+export function chatMediaLocalUri(bucket: PrivateMediaBucket, mediaPath: string) {
   const cacheDir = LegacyFileSystem.cacheDirectory;
   if (!cacheDir || !mediaPath) return null;
   const safeName = mediaPath.replace(/[^a-zA-Z0-9._-]/g, "_");
   return `${cacheDir}${bucket}_${safeName}`;
 }
 
-async function resolveCachedPrivateMedia(bucket: "chat-audio" | "chat-media", mediaPath: string, _prefix: string) {
+async function resolveCachedPrivateMedia(bucket: PrivateMediaBucket, mediaPath: string, _prefix: string) {
   if (!mediaPath) return null;
   const localUri = chatMediaLocalUri(bucket, mediaPath);
   if (!localUri) return null;
@@ -178,6 +179,6 @@ export function resolveCachedChatAudio(audioPath: string) {
   return resolveCachedPrivateMedia("chat-audio", audioPath, "chat-audio");
 }
 
-export function resolveCachedChatMedia(mediaPath: string, bucket: "chat-media" | "chat-audio" = "chat-media") {
+export function resolveCachedChatMedia(mediaPath: string, bucket: PrivateMediaBucket = "chat-media") {
   return resolveCachedPrivateMedia(bucket, mediaPath, bucket);
 }
