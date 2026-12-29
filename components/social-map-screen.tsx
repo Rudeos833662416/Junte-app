@@ -1,9 +1,13 @@
 import { IconSymbol } from "@/components/ui/icon-symbol";
 import { useColors } from "@/hooks/use-colors";
 import { BRINDIS_MARKER_ANCHOR, BrindisMapMarkerIcon } from "@/components/brindis-map-marker-icon";
+import { MapEventCarousel } from "@/components/map-event-carousel";
 import { MapProfileAvatar } from "@/components/map-profile-avatar";
 import { useAuth } from "@/hooks/use-auth";
+import { useIsAdmin } from "@/hooks/use-is-admin";
+import { useMapEvents } from "@/hooks/use-map-events";
 import { useAppRefresh } from "@/lib/app-refresh";
+import { filterMapEvents } from "@/lib/map-events";
 import { fetchMapActivity, filterFriendBrindisMarkers, type FriendCheckinMarker } from "@/lib/friend-checkins";
 import { computeAdminVenueHotZones, computeHotZoneCluster, haversineMeters, spreadNearbyMarkers, HOT_ZONE_RADIUS_METERS, type HotZoneCluster } from "@/lib/map-hotspots";
 import { syncProfileLocation } from "@/lib/location-sharing";
@@ -80,6 +84,8 @@ export function SocialMapScreen({ useGoogleProvider = false }: SocialMapScreenPr
   const { height: windowHeight } = useWindowDimensions();
   const { user } = useAuth({ autoFetch: true });
   const { revision } = useAppRefresh();
+  const isAdmin = useIsAdmin(user?.id) === true;
+  const mapEvents = useMapEvents(user?.id);
   const mapRef = useRef<MapView | null>(null);
   const subscriptionRef = useRef<Location.LocationSubscription | null>(null);
   const venueReconcileTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -175,6 +181,7 @@ export function SocialMapScreen({ useGoogleProvider = false }: SocialMapScreenPr
     void AsyncStorage.setItem(cacheKey, JSON.stringify(mergedVenues.slice(-500))).catch(() => undefined);
     return true;
   }, [coordinates, mapVenueFromRow, venues, visibleRegion]);
+  const visibleEvents = useMemo(() => filterMapEvents(mapEvents, category), [category, mapEvents]);
   const visibleVenues = useMemo(() => filterMapVenues(venues, category), [category, venues]);
 
   const visibleVenuesSignature = useMemo(
@@ -628,7 +635,9 @@ export function SocialMapScreen({ useGoogleProvider = false }: SocialMapScreenPr
       </MapView>
 
       <View style={styles.headerWrap}>
-        <View style={[styles.header, { paddingTop: insets.top + 8 }]}><Text style={styles.headerTitle}>Descubre cerca</Text><Pressable accessibilityRole="button" accessibilityLabel={isRealistic ? "Cambiar a mapa estilizado" : "Cambiar a mapa satélite"} onPress={() => setIsRealistic((current) => !current)} style={styles.headerAction}><MaterialIcons name={isRealistic ? "map" : "satellite"} size={22} color="#FFFFFF" /></Pressable></View>
+        <View style={[styles.header, { paddingTop: insets.top + 8 }]}><Text style={styles.headerTitle}>Descubre cerca</Text><View style={styles.headerActions}><Pressable accessibilityRole="button" accessibilityLabel={isRealistic ? "Cambiar a mapa estilizado" : "Cambiar a mapa satélite"} onPress={() => setIsRealistic((current) => !current)} style={styles.headerAction}><MaterialIcons name={isRealistic ? "map" : "satellite"} size={22} color="#FFFFFF" /></Pressable>
+          {isAdmin ? <Pressable accessibilityRole="button" accessibilityLabel="Crear evento" onPress={() => router.push("/admin/evento" as never)} style={styles.createButton}><MaterialIcons name="add" size={26} color="#FFFFFF" /></Pressable> : null}
+        </View></View>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterRow}>{VENUE_CATEGORIES.map((item) => <Pressable key={item} onPress={() => setCategory(item)} accessibilityRole="button" accessibilityState={{ selected: category === item }} style={[styles.filterChip, category === item && styles.filterChipActive]}><Text style={[styles.filterText, category === item && styles.filterTextActive]}>{VENUE_CATEGORY_LABELS[item]}</Text></Pressable>)}</ScrollView>
         <View {...refreshPanResponder.panHandlers} style={styles.refreshGesture}><View style={styles.refreshHandle} />{isRefreshing ? <ActivityIndicator size="small" color="#FFFFFF" /> : null}</View>
       </View>
@@ -637,12 +646,35 @@ export function SocialMapScreen({ useGoogleProvider = false }: SocialMapScreenPr
 
       {mapStalled && !mapLoaded && !venuesError ? <View pointerEvents="none" style={[styles.venuesError, { top: insets.top + 196 }]}><Text style={styles.venuesErrorText}>Google Maps no está cargando el fondo del mapa. Revisa tu conexión.</Text></View> : null}
 
-      {selectedVenue ? <Pressable onPress={openVenueProfile} accessibilityRole="button" accessibilityLabel={`Abrir perfil de ${selectedVenue.name}`} style={[styles.previewCard, { bottom: insets.bottom + 92, backgroundColor: colors.surface }]}>
+      {/* Una sola columna: los controles quedan siempre por encima de la tarjeta o del carrusel, sin taparse. */}
+      <View pointerEvents="box-none" style={styles.bottomStack}>
+      {!coordinates ? (
+        <View style={styles.permissionCard}>
+          <IconSymbol name="location.fill" size={30} color={colors.primary} />
+          <Text style={styles.permissionTitle}>Activa tu mapa en vivo</Text>
+          <Text style={styles.permissionBody}>{errorMessage ?? "Permite la ubicación para centrar el mapa y mostrar distancias."}</Text>
+          <Pressable
+            onPress={() => {
+              if (permission === Location.PermissionStatus.DENIED || servicesEnabled === false) void Linking.openSettings();
+              else void startTracking(true);
+            }}
+            style={styles.permissionButton}
+          >
+            <Text style={styles.permissionButtonText}>{permission === Location.PermissionStatus.DENIED || servicesEnabled === false ? "Abrir ajustes" : "Permitir ubicación"}</Text>
+          </Pressable>
+        </View>
+      ) : (
+        <View pointerEvents="box-none" style={[styles.controls]}>
+          <Pressable accessibilityRole="button" accessibilityLabel={is3D ? "Cambiar a vista 2D" : "Cambiar a vista 3D"} onPress={() => { const next = !is3D; setIs3D(next); if (coordinates) void mapRef.current?.animateCamera(cameraFor(coordinates, next), { duration: 420 }); }} style={styles.floatingButton}><Text style={styles.controlText}>{is3D ? "3D" : "2D"}</Text></Pressable>
+          <Pressable accessibilityRole="button" accessibilityLabel="Centrar mapa en mi ubicación" onPress={() => { if (coordinates) void mapRef.current?.animateCamera(cameraFor(coordinates, is3D), { duration: 420 }); else void startTracking(true); }} style={styles.floatingButton}>{isRefreshing ? <ActivityIndicator color="#FFFFFF" /> : <IconSymbol name="location.fill" size={25} color="#FFFFFF" />}</Pressable>
+        </View>
+      )}
+      {selectedVenue ? <Pressable onPress={openVenueProfile} accessibilityRole="button" accessibilityLabel={`Abrir perfil de ${selectedVenue.name}`} style={[styles.previewCard, { backgroundColor: colors.surface }]}>
         {selectedVenue.admin_photo_url ? <ExpoImage source={{ uri: selectedVenue.admin_photo_url }} cachePolicy="memory-disk" contentFit="cover" style={styles.previewImage} /> : <View style={[styles.previewImage, styles.previewPlaceholder, { backgroundColor: venueColor(selectedVenue.category) }]}><MaterialIcons name="place" size={34} color="#FFFFFF" /></View>}
         <View style={styles.previewContent}><View style={styles.previewTitleRow}><Text numberOfLines={1} style={[styles.previewTitle, { color: colors.foreground }]}>{selectedVenue.name}</Text><Pressable onPress={(event) => { event.stopPropagation(); dismissVenuePreview(); }} accessibilityRole="button" accessibilityLabel="Cerrar vista previa" hitSlop={8}><MaterialIcons name="close" size={20} color={colors.muted} /></Pressable></View><Text style={[styles.previewMeta, { color: colors.muted }]}>{venueStatusLabel(selectedVenue.status)} · {distanceLabel}</Text><Text style={[styles.previewMeta, { color: colors.muted }]}>{selectedVenue.rating != null ? `★ ${selectedVenue.rating.toFixed(1)}` : "Sin calificación"}{selectedVenue.opening_hours ? ` · ${selectedVenue.opening_hours}` : ""}</Text>{selectedVenue.active_promotion ? <View style={styles.promoBadge}><Text style={styles.promoText}>{selectedVenue.active_promotion}</Text></View> : null}<Text style={[styles.openHint, { color: colors.primary }]}>Ver perfil del local →</Text></View>
       </Pressable> : null}
       {selectedFriend ? (
-        <View accessibilityRole="summary" accessibilityLabel={`Brindis activo de ${selectedFriend.name}`} style={[styles.previewCard, { bottom: insets.bottom + 92, backgroundColor: colors.surface }]}>
+        <View accessibilityRole="summary" accessibilityLabel={`Brindis activo de ${selectedFriend.name}`} style={[styles.previewCard, { backgroundColor: colors.surface }]}>
           <Pressable
             onPress={() => {
               if (selectedFriend.userId === user?.id) return;
@@ -675,28 +707,15 @@ export function SocialMapScreen({ useGoogleProvider = false }: SocialMapScreenPr
           </View>
         </View>
       ) : null}
-
-      {!coordinates ? (
-        <View style={[styles.permissionCard, { bottom: insets.bottom + 32 }]}>
-          <IconSymbol name="location.fill" size={30} color={colors.primary} />
-          <Text style={styles.permissionTitle}>Activa tu mapa en vivo</Text>
-          <Text style={styles.permissionBody}>{errorMessage ?? "Permite la ubicación para centrar el mapa y mostrar distancias."}</Text>
-          <Pressable
-            onPress={() => {
-              if (permission === Location.PermissionStatus.DENIED || servicesEnabled === false) void Linking.openSettings();
-              else void startTracking(true);
-            }}
-            style={styles.permissionButton}
-          >
-            <Text style={styles.permissionButtonText}>{permission === Location.PermissionStatus.DENIED || servicesEnabled === false ? "Abrir ajustes" : "Permitir ubicación"}</Text>
-          </Pressable>
-        </View>
-      ) : (
-        <View pointerEvents="box-none" style={[styles.controls, { bottom: insets.bottom + 22 }]}>
-          <Pressable accessibilityRole="button" accessibilityLabel={is3D ? "Cambiar a vista 2D" : "Cambiar a vista 3D"} onPress={() => { const next = !is3D; setIs3D(next); if (coordinates) void mapRef.current?.animateCamera(cameraFor(coordinates, next), { duration: 420 }); }} style={styles.floatingButton}><Text style={styles.controlText}>{is3D ? "3D" : "2D"}</Text></Pressable>
-          <Pressable accessibilityRole="button" accessibilityLabel="Centrar mapa en mi ubicación" onPress={() => { if (coordinates) void mapRef.current?.animateCamera(cameraFor(coordinates, is3D), { duration: 420 }); else void startTracking(true); }} style={styles.floatingButton}>{isRefreshing ? <ActivityIndicator color="#FFFFFF" /> : <IconSymbol name="location.fill" size={25} color="#FFFFFF" />}</Pressable>
-        </View>
-      )}
+      {!selectedVenue && !selectedFriend && visibleEvents.length ? (
+        <MapEventCarousel
+          events={visibleEvents}
+          from={coordinates}
+          onOpen={(event) => handleVenueMarkerPress(event.venue)}
+          onEdit={isAdmin ? (event) => router.push({ pathname: "/admin/evento", params: { id: event.id } } as never) : undefined}
+        />
+      ) : null}
+      </View>
     </View>
   );
 }
@@ -706,6 +725,8 @@ const styles = StyleSheet.create({
   headerWrap: { position: "absolute", top: 0, left: 0, right: 0, backgroundColor: "rgba(8, 10, 15, 0.94)", paddingBottom: 10 },
   header: { minHeight: 76, paddingHorizontal: 18, paddingBottom: 10, flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   headerTitle: { color: "#FFFFFF", fontSize: 27, fontWeight: "800", letterSpacing: -0.5 },
+  headerActions: { flexDirection: "row", alignItems: "center", gap: 10 },
+  createButton: { width: 44, height: 44, borderRadius: 22, backgroundColor: "#FC4C02", alignItems: "center", justifyContent: "center" },
   headerAction: { width: 44, height: 44, borderRadius: 14, backgroundColor: "#FFFFFF14", alignItems: "center", justifyContent: "center" },
   filterRow: { paddingHorizontal: 16, gap: 8 },
   filterChip: { minHeight: 40, paddingHorizontal: 14, borderRadius: 999, borderWidth: 1, borderColor: "#FFFFFF20", justifyContent: "center", backgroundColor: "#FFFFFF08" },
@@ -734,7 +755,7 @@ const styles = StyleSheet.create({
   starMarkerRank: { position: "absolute", color: "#07111F", fontSize: 11, fontWeight: "900", top: 16 },
   hotZoneLabel: { paddingHorizontal: 13, paddingVertical: 8, borderRadius: 999, backgroundColor: "rgba(3, 8, 18, 0.92)", borderWidth: 1, borderColor: "rgba(248, 113, 113, 0.65)" },
   hotZoneLabelText: { color: "#FFF7F7", fontSize: 13, fontWeight: "900" },
-  previewCard: { position: "absolute", left: 16, right: 16, minHeight: 126, borderRadius: 24, padding: 10, flexDirection: "row", gap: 12, shadowColor: "#000", shadowOpacity: 0.24, shadowRadius: 16, shadowOffset: { width: 0, height: 8 }, elevation: 9 },
+  previewCard: { marginHorizontal: 16, minHeight: 126, borderRadius: 24, padding: 10, flexDirection: "row", gap: 12, shadowColor: "#000", shadowOpacity: 0.24, shadowRadius: 16, shadowOffset: { width: 0, height: 8 }, elevation: 9 },
   previewAvatarTap: { position: "relative", width: 106, height: 106 },
   publicProfileBadge: { position: "absolute", left: 4, bottom: 4, maxWidth: 98, paddingHorizontal: 6, paddingVertical: 3, borderRadius: 8, backgroundColor: "rgba(3, 8, 18, 0.88)", borderWidth: 1, borderColor: "rgba(252, 76, 2, 0.55)" },
   publicProfileBadgeText: { color: "#FFD8C2", fontSize: 9, fontWeight: "800", letterSpacing: 0.2 },
@@ -747,10 +768,11 @@ const styles = StyleSheet.create({
   promoBadge: { alignSelf: "flex-start", marginTop: 7, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8, backgroundColor: "#FC4C0220" },
   promoText: { color: "#FC4C02", fontSize: 11, fontWeight: "900" },
   openHint: { marginTop: 8, fontSize: 12, fontWeight: "900" },
-  controls: { position: "absolute", right: 18, gap: 12 },
+  bottomStack: { position: "absolute", left: 0, right: 0, bottom: 14, gap: 12 },
+  controls: { alignSelf: "flex-end", marginRight: 18, gap: 12 },
   floatingButton: { width: 54, height: 54, borderRadius: 17, alignItems: "center", justifyContent: "center", backgroundColor: "rgba(0, 0, 0, 0.92)", borderWidth: 1, borderColor: "#FFFFFF1C", elevation: 6 },
   controlText: { color: "#F7FBFF", fontSize: 14, fontWeight: "900" },
-  permissionCard: { position: "absolute", left: 18, right: 18, alignItems: "center", borderRadius: 24, borderWidth: 1, borderColor: "#FFFFFF1C", padding: 22, backgroundColor: "rgba(5, 10, 20, 0.96)" },
+  permissionCard: { marginHorizontal: 18, alignItems: "center", borderRadius: 24, borderWidth: 1, borderColor: "#FFFFFF1C", padding: 22, backgroundColor: "rgba(5, 10, 20, 0.96)" },
   permissionTitle: { marginTop: 12, color: "#F7FBFF", fontSize: 19, fontWeight: "800" },
   permissionBody: { marginTop: 8, color: "#A9B8C8", fontSize: 13, lineHeight: 19, textAlign: "center" },
   permissionButton: { width: "100%", marginTop: 18, minHeight: 50, borderRadius: 14, alignItems: "center", justifyContent: "center", backgroundColor: "#FC4C02" },

@@ -15,7 +15,7 @@ import * as Haptics from "expo-haptics";
 import Constants from "expo-constants";
 import * as Location from "expo-location";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Alert, Image as RNImage, Platform, Pressable, ScrollView, Text, View, useWindowDimensions } from "react-native";
+import { Alert, Platform, Pressable, ScrollView, Text, View, useWindowDimensions } from "react-native";
 import { Image } from "expo-image";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { floatingTabBar } from "@/lib/tab-bar";
@@ -52,7 +52,6 @@ export default function HomeScreen() {
   const [exceptPickerOpen, setExceptPickerOpen] = useState(false);
   const hasLoadedHomeOnce = useRef(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const prefetchedStoryUrlsRef = useRef(new Set<string>());
 
 
   const visibilityLabel = useMemo(() => {
@@ -151,32 +150,6 @@ export default function HomeScreen() {
       );
     })();
   }, [user]);
-
-  useEffect(() => {
-    if (!user) return;
-    let cancelled = false;
-    void supabase
-      .from("stories")
-      .select("media_url")
-      .gt("expires_at", new Date().toISOString())
-      .order("created_at", { ascending: false })
-      .limit(30)
-      .then(({ data }) => {
-        if (cancelled) return;
-        const urls = [
-          ...new Set(
-            (data ?? [])
-              .map((row) => row.media_url)
-              .filter((url): url is string => Boolean(url)),
-          ),
-        ].filter((url) => !prefetchedStoryUrlsRef.current.has(url));
-        urls.forEach((url) => prefetchedStoryUrlsRef.current.add(url));
-        void Promise.all(urls.map((url) => RNImage.prefetch(url).catch(() => false)));
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [revision, user]);
 
   const resolveCurrentCoordinates = async (): Promise<Coordinates> => {
     if (Platform.OS === "web") throw new Error("Brindar automáticamente está disponible en el APK móvil.");

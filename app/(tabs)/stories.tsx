@@ -678,9 +678,19 @@ export default function StoriesScreen({ embedded = false, bar = false, viewerOnl
       // Sin sesión renovada el servidor respondería una lista vacía y borraría la guardada.
       const { data: auth, error: authError } = await supabase.auth.getSession();
       if (authError || !auth.session) throw authError ?? new Error("Sin conexión. Inténtalo de nuevo.");
+      // Solo Estados propios y de amigos: los publicados como «Todos» también los entrega el servidor a desconocidos.
+      const { data: friendships, error: friendshipsError } = await supabase
+        .from("friendships")
+        .select("user_id, friend_id")
+        .eq("status", "accepted")
+        .or(`user_id.eq.${user.id},friend_id.eq.${user.id}`)
+        .limit(300);
+      if (friendshipsError) throw friendshipsError;
+      const audienceIds = [...new Set([user.id, ...(friendships ?? []).flatMap((row) => [row.user_id, row.friend_id])])];
       const { data, error } = await supabase
         .from("stories")
         .select("id, client_id, user_id, media_url, media_type, audio_url, audio_name, music_title, caption, visibility, privacy, excluded_user_ids, included_user_ids, created_at, expires_at, text_content, text_background_color, text_font_family, trim_start_sec, trim_end_sec, is_muted")
+        .in("user_id", audienceIds)
         .gt("expires_at", new Date().toISOString())
         .order("created_at", { ascending: false })
         .limit(300);
