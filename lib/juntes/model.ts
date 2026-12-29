@@ -1,3 +1,5 @@
+import { normalizeText } from "../text-search";
+
 export const JUNTE_CATEGORIES = [
   { id: "birthday", emoji: "🎂", label: "Cumpleaños" },
   { id: "coffee", emoji: "☕", label: "Café" },
@@ -110,11 +112,9 @@ export function juntePreview(junte: Pick<Junte, "my_status" | "invited_by_name" 
   return junte.last_sender_name ? `${junte.last_sender_name}: ${body}` : body;
 }
 
-const normalize = (value: string) => value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
-
 export function filterJuntes(juntes: readonly Junte[], query: string) {
-  const needle = normalize(query);
-  return needle ? juntes.filter((junte) => normalize(`${junte.name} ${junte.place ?? ""}`).includes(needle)) : [...juntes];
+  const needle = normalizeText(query);
+  return needle ? juntes.filter((junte) => normalizeText(`${junte.name} ${junte.place ?? ""}`).includes(needle)) : [...juntes];
 }
 
 export function isJunteActive(junte: Pick<Junte, "status" | "my_status">) {
@@ -180,6 +180,33 @@ export function monthGrid(year: number, month: number) {
   const cells: (number | null)[] = [...Array<null>(offset).fill(null), ...Array.from({ length: days }, (_, index) => index + 1)];
   while (cells.length % 7) cells.push(null);
   return Array.from({ length: cells.length / 7 }, (_, week) => cells.slice(week * 7, week * 7 + 7));
+}
+
+/** Atajos de fecha: hoy, mañana y el próximo sábado (si no es ya uno de los dos). */
+export function quickDates(now = new Date()) {
+  const day = (offset: number) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset);
+  const toSaturday = (6 - now.getDay() + 7) % 7;
+  return [
+    { label: "Hoy", date: day(0) },
+    { label: "Mañana", date: day(1) },
+    ...(toSaturday > 1 ? [{ label: "Sábado", date: day(toSaturday) }] : []),
+  ];
+}
+
+export function withDay(value: Date, day: Date) {
+  return new Date(day.getFullYear(), day.getMonth(), day.getDate(), value.getHours(), value.getMinutes());
+}
+
+/** `patch.hour` va de 1 a 12, como en el reloj de la pantalla. */
+export function withTime(value: Date, patch: { hour?: number; minute?: number; pm?: boolean }) {
+  const pm = patch.pm ?? value.getHours() >= 12;
+  const hour = (patch.hour ?? value.getHours()) % 12;
+  return new Date(value.getFullYear(), value.getMonth(), value.getDate(), hour + (pm ? 12 : 0), patch.minute ?? value.getMinutes());
+}
+
+export function formatClock(value: Date) {
+  const hours = value.getHours();
+  return `${hours % 12 || 12}:${String(value.getMinutes()).padStart(2, "0")} ${hours < 12 ? "a. m." : "p. m."}`;
 }
 
 export function deviceTimeZone() {

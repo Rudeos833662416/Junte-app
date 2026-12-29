@@ -105,6 +105,9 @@ export function SocialMapScreen({ useGoogleProvider = false }: SocialMapScreenPr
   const [venuesError, setVenuesError] = useState<string | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [mapReady, setMapReady] = useState(false);
+  // Google solo avisa onMapLoaded cuando pinta el fondo: sin red o con la clave rechazada no llega.
+  const [mapLoaded, setMapLoaded] = useState(false);
+  const [mapStalled, setMapStalled] = useState(false);
   const [trackVenueViews, setTrackVenueViews] = useState(true);
   const [trackBrindisViews, setTrackBrindisViews] = useState(true);
   const brindisBitmapReadyCountRef = useRef(0);
@@ -314,6 +317,19 @@ export function SocialMapScreen({ useGoogleProvider = false }: SocialMapScreenPr
     if (mapReady) mapRef.current?.animateCamera(cameraFor(venue, is3D), { duration: 520 });
   }, [is3D, mapReady, params.focusVenueId, venues]);
   useEffect(() => { if (!coordinates || !mapReady || didCenterInitiallyRef.current || params.focusLat || params.focusVenueId) return; didCenterInitiallyRef.current = true; mapRef.current?.animateToRegion(mapRegionFor(coordinates), 420); }, [coordinates, mapReady, params.focusLat, params.focusVenueId]);
+
+  // Sin ubicación el mapa abría sobre el océano (0,0): se centra en los locales hasta tener GPS.
+  const didCenterOnVenuesRef = useRef(false);
+  useEffect(() => {
+    if (coordinates || !mapReady || !venues.length || didCenterOnVenuesRef.current || didCenterInitiallyRef.current || params.focusLat || params.focusVenueId) return;
+    didCenterOnVenuesRef.current = true;
+    mapRef.current?.animateToRegion(mapRegionFor(venues[0]), 420);
+  }, [coordinates, mapReady, params.focusLat, params.focusVenueId, venues]);
+  useEffect(() => {
+    if (!mapReady || mapLoaded) return;
+    const timer = setTimeout(() => setMapStalled(true), 12_000);
+    return () => clearTimeout(timer);
+  }, [mapLoaded, mapReady]);
 
   const distanceLabel = selectedVenue && coordinates ? formatVenueDistance(distanceInKm(coordinates, selectedVenue)) : "Distancia no disponible";
   const openVenueProfile = () => { if (!selectedVenue) return; router.push({ pathname: "/(tabs)/events", params: { venueId: String(selectedVenue.id) } }); };
@@ -527,7 +543,7 @@ export function SocialMapScreen({ useGoogleProvider = false }: SocialMapScreenPr
   return (
     <View style={[styles.root, { backgroundColor: colors.abyss }]}>
       <StatusBar style="light" translucent backgroundColor="transparent" />
-      <MapView ref={mapRef} style={StyleSheet.absoluteFill} provider={useGoogleProvider ? PROVIDER_GOOGLE : undefined} initialRegion={coordinates ? mapRegionFor(coordinates) : undefined} initialCamera={coordinates ? cameraFor(coordinates, is3D) : undefined} mapType={isRealistic ? "satellite" : "standard"} customMapStyle={isRealistic ? undefined : CLEAN_MAP_STYLE} pitchEnabled rotateEnabled showsBuildings={false} showsPointsOfInterest={false} showsCompass={false} showsUserLocation={false} showsMyLocationButton={false} loadingEnabled={false} moveOnMarkerPress={false} onMapReady={() => setMapReady(true)} onRegionChangeComplete={setVisibleRegion}>
+      <MapView ref={mapRef} style={StyleSheet.absoluteFill} provider={useGoogleProvider ? PROVIDER_GOOGLE : undefined} initialRegion={coordinates ? mapRegionFor(coordinates) : undefined} initialCamera={coordinates ? cameraFor(coordinates, is3D) : undefined} mapType={isRealistic ? "satellite" : "standard"} customMapStyle={isRealistic ? undefined : CLEAN_MAP_STYLE} pitchEnabled rotateEnabled showsBuildings={false} showsPointsOfInterest={false} showsCompass={false} showsUserLocation={false} showsMyLocationButton={false} loadingEnabled={false} moveOnMarkerPress={false} onMapReady={() => setMapReady(true)} onMapLoaded={() => setMapLoaded(true)} onRegionChangeComplete={setVisibleRegion}>
         {visibleVenues.map((venue) => (
           <Marker
             key={`venue-${venue.id}`}
@@ -618,6 +634,8 @@ export function SocialMapScreen({ useGoogleProvider = false }: SocialMapScreenPr
       </View>
       {friendBrindisCount > 0 ? <View pointerEvents="none" style={[styles.liveChip, { top: insets.top + 150 }]}><View style={[styles.liveDot, { backgroundColor: colors.success }]} /><Text style={styles.liveChipText}>{statusText}</Text></View> : null}
       {venuesError ? <View pointerEvents="box-none" style={[styles.venuesError, { top: insets.top + 160 }]}><Text style={styles.venuesErrorText}>{venuesError}</Text><Pressable onPress={() => void refreshMap()} accessibilityRole="button" accessibilityLabel="Reintentar cargar locales" style={styles.venuesRetry}><Text style={styles.venuesRetryText}>Reintentar</Text></Pressable></View> : null}
+
+      {mapStalled && !mapLoaded && !venuesError ? <View pointerEvents="none" style={[styles.venuesError, { top: insets.top + 196 }]}><Text style={styles.venuesErrorText}>Google Maps no está cargando el fondo del mapa. Revisa tu conexión.</Text></View> : null}
 
       {selectedVenue ? <Pressable onPress={openVenueProfile} accessibilityRole="button" accessibilityLabel={`Abrir perfil de ${selectedVenue.name}`} style={[styles.previewCard, { bottom: insets.bottom + 92, backgroundColor: colors.surface }]}>
         {selectedVenue.admin_photo_url ? <ExpoImage source={{ uri: selectedVenue.admin_photo_url }} cachePolicy="memory-disk" contentFit="cover" style={styles.previewImage} /> : <View style={[styles.previewImage, styles.previewPlaceholder, { backgroundColor: venueColor(selectedVenue.category) }]}><MaterialIcons name="place" size={34} color="#FFFFFF" /></View>}

@@ -4,7 +4,7 @@ import { useAuth } from "@/hooks/use-auth";
 import { useAppRefresh } from "@/lib/app-refresh";
 import { supabase } from "@/lib/supabase";
 
-/** Punto de actividades no leídas (campana). */
+/** Punto de actividades no leídas (campana). Los mensajes no cuentan: se leen en Chat. */
 export function ActivityUnreadBadge() {
   const { user } = useAuth({ autoFetch: true });
   const { revision } = useAppRefresh();
@@ -15,6 +15,7 @@ export function ActivityUnreadBadge() {
       .from("activities")
       .select("id", { count: "exact", head: true })
       .eq("recipient_id", userId)
+      .neq("type", "direct_message")
       .is("read_at", null);
     if (!disposedRef.current) setHasUnread((count ?? 0) > 0);
   }, []);

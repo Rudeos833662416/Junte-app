@@ -119,6 +119,26 @@ describe("cola de mensajes del junte", () => {
   });
 });
 
+describe("selector de fecha y hora", () => {
+  it("cambia hora, minutos y a. m./p. m. sin mover el día", () => {
+    const base = new Date(2027, 0, 31, 20, 30);
+    expect(model.withTime(base, { hour: 12 })).toEqual(new Date(2027, 0, 31, 12, 30));
+    expect(model.withTime(base, { pm: false })).toEqual(new Date(2027, 0, 31, 8, 30));
+    expect(model.withTime(new Date(2027, 0, 31, 0, 5), { pm: true })).toEqual(new Date(2027, 0, 31, 12, 5));
+    expect(model.withTime(base, { minute: 55 })).toEqual(new Date(2027, 0, 31, 20, 55));
+    expect(model.withDay(base, new Date(2027, 1, 1))).toEqual(new Date(2027, 1, 1, 20, 30));
+    expect(model.formatClock(new Date(2027, 0, 1, 0, 5))).toBe("12:05 a. m.");
+    expect(model.formatClock(base)).toBe("8:30 p. m.");
+  });
+  it("ofrece el sábado solo si no coincide con hoy o mañana", () => {
+    const labels = (day: number) => model.quickDates(new Date(2027, 0, day, 23)).map((item) => item.label);
+    expect(labels(1)).toEqual(["Hoy", "Mañana"]); // viernes
+    expect(labels(2)).toEqual(["Hoy", "Mañana"]); // sábado
+    expect(labels(3)).toEqual(["Hoy", "Mañana", "Sábado"]);
+    expect(model.quickDates(new Date(2027, 0, 3))[2].date).toEqual(new Date(2027, 0, 9));
+  });
+});
+
 describe("contratos de Juntes", () => {
   const read = (path: string) => readFileSync(path, "utf8");
   it("el menú abre Juntes y no se escriben colores fuera del tema", () => {

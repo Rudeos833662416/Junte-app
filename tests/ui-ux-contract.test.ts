@@ -9,6 +9,7 @@ const screens = [
   "app/profile/[id].tsx",
 ];
 const friendsSource = readFileSync("app/(tabs)/friends.tsx", "utf8");
+const discoverSource = readFileSync("app/descubre.tsx", "utf8");
 const scannerSource = readFileSync("app/scan-qr.tsx", "utf8");
 const mapRouteSource = readFileSync("app/(tabs)/map.tsx", "utf8");
 const mapScreenSource = readFileSync("components/social-map-screen.tsx", "utf8");
@@ -48,7 +49,10 @@ describe("contratos UX transversales", () => {
 		it("organiza Amigos sin duplicar Chat ni Estados y reserva los FAB para la pestaña Amigos", () => {
 			expect(friendsSource).toContain('(["friends", "requests"] as const)');
 			expect(friendsSource).not.toContain("MessagesInboxScreen");
-			expect(friendsSource).toContain('accessibilityLabel="Ver personas cercanas"');
+			expect(friendsSource).not.toContain("find_nearby_profiles");
+			expect(discoverSource).toContain("find_nearby_profiles");
+			expect(discoverSource).toContain("Descubrir cerca");
+			expect(readFileSync("components/side-menu.tsx", "utf8")).toContain('row("Descubre", "globe-outline"');
 			expect(friendsSource).toContain('position: "absolute", right: 16, bottom: 18');
 		});
 
@@ -82,7 +86,7 @@ describe("contratos UX transversales", () => {
 		expect(friendsSource).toContain("respondingRequestId");
 		expect(friendsSource).toContain("disabled={respondingRequestId === request.id}");
 		expect(friendsSource).toContain("requestsError");
-		expect(friendsSource).toContain("No se pudieron buscar personas cercanas.");
+		expect(discoverSource).toContain("No se pudieron buscar personas cercanas.");
 	});
 
 	it("no convierte una recarga fallida de Actividad en una lista vacía", () => {

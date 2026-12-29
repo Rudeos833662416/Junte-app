@@ -60,7 +60,6 @@ function formatActivityDate(value: string) {
 function activityIcon(type: ActivityType): { name: string; tone: "primary" | "success" | "muted" } {
   if (type === "check_out") return { name: "checkmark.circle.fill", tone: "success" };
   if (type === "friend_request") return { name: "person.badge.plus", tone: "primary" };
-  if (type === "direct_message") return { name: "message.fill", tone: "primary" };
   if (type === "official_post") return { name: "megaphone.fill", tone: "primary" };
   if (type === "story_new" || type === "reaction_story") return { name: "photo.fill", tone: "primary" };
   if (type === "comment_reply") return { name: "text.bubble.fill", tone: "primary" };
@@ -90,6 +89,8 @@ export default function ActivityScreen() {
         .from("activities")
         .select("id, actor_id, type, message, created_at, venue_id, reaction, reaction_emoji, read_at")
         .eq("recipient_id", user.id)
+        // Los mensajes se leen en Chat; su fila existe solo para disparar el push.
+        .neq("type", "direct_message")
         .order("created_at", { ascending: false }).limit(25)
       if (error) throw error;
       const rows = (data ?? []) as ActivityRow[];
@@ -161,6 +162,7 @@ export default function ActivityScreen() {
             )));
             return;
           }
+          if (change.new?.type === "direct_message") return;
           if (timer) clearTimeout(timer);
           timer = setTimeout(() => {
             timer = null;
@@ -227,7 +229,7 @@ export default function ActivityScreen() {
     if (!user || activities.length === 0) return;
     const previous = activities;
     setActivities([]);
-    const { error } = await supabase.from("activities").delete().eq("recipient_id", user.id);
+    const { error } = await supabase.from("activities").delete().eq("recipient_id", user.id).neq("type", "direct_message");
     if (error) {
       setActivities(previous);
       Alert.alert("No se pudo limpiar", "Ejecuta la migración de notificaciones y vuelve a intentarlo.");

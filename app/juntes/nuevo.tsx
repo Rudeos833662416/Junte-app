@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Alert, Text, View } from "react-native";
 import { FormScrollView } from "@/components/form-scroll-view";
 import { FriendPicker } from "@/components/juntes/friend-picker";
-import { JunteFormFields, Label, ToggleRow } from "@/components/juntes/junte-form";
+import { JunteFormFields, Section, ToggleRow } from "@/components/juntes/junte-form";
 import { Button, IconButton } from "@/components/juntes/ui";
 import { ScreenContainer } from "@/components/screen-container";
 import { useAuth } from "@/hooks/use-auth";
@@ -67,12 +67,16 @@ export default function JunteFormScreen() {
       <FormScrollView contentContainerStyle={{ paddingBottom: 24 }}>
         <JunteFormFields form={form} onChange={(patch) => setForm((current) => ({ ...current, ...patch }))} />
         {editing ? null : (
-          <>
-            <ToggleRow title="Enlace para compartir" body="Para invitar a quien aún no tiene Junta2" value={externalInvite} onChange={setExternalInvite} />
-            <Label>Invitar amigos{friendIds.length ? ` · ${friendIds.length}` : ""}</Label>
-            <FriendPicker selected={friendIds} onChange={setFriendIds} />
-          </>
+          <Section icon="people-outline" title={friendIds.length ? `Invitar amigos · ${friendIds.length}` : "Invitar amigos"}>
+            <View>
+              <FriendPicker selected={friendIds} onChange={setFriendIds} />
+            </View>
+          </Section>
         )}
+        <Section icon="options-outline" title="Opciones">
+          <ToggleRow title="Recordatorios" body="Aviso al grupo 1 día antes y el mismo día" value={form.reminders} onChange={(reminders) => setForm((current) => ({ ...current, reminders }))} />
+          {editing ? null : <ToggleRow title="Enlace para compartir" body="Para invitar a quien aún no tiene Junta2" value={externalInvite} onChange={setExternalInvite} />}
+        </Section>
       </FormScrollView>
       {problem ? <Text accessibilityRole="alert" style={{ paddingVertical: 8, fontWeight: "700", color: colors.error }}>{problem}</Text> : null}
       <View style={{ paddingVertical: 10 }}>

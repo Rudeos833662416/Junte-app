@@ -1,7 +1,6 @@
-import { ActivityIndicator, Animated, FlatList, Modal, Pressable, RefreshControl, Text, TextInput, TouchableOpacity, View } from "react-native";
+import { ActivityIndicator, Animated, Easing, FlatList, Keyboard, Modal, Pressable, RefreshControl, ScrollView, Text, TextInput, TouchableOpacity, View } from "react-native";
 import QRCode from "react-native-qrcode-svg";
-import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
-import * as Location from "expo-location";
+import { router, useLocalSearchParams } from "expo-router";
 import { ScreenContainer } from "@/components/screen-container";
 import { useColors } from "@/hooks/use-colors";
 import { useAuth } from "@/hooks/use-auth";
@@ -27,7 +26,6 @@ type Friend = {
 type FriendshipRow = { id: number; user_id: string; friend_id: string; status: string; request_message?: string | null };
 type PendingRequest = { id: number; senderId: string; name: string; avatarUrl: string | null; message: string | null };
 type ProfileRow = { id: string; name: string | null; email: string | null; avatar_url?: string | null };
-type NearbyProfile = { id: string; name: string | null; avatar_url: string | null; cover_url: string | null; distance_km: number };
 type PublicSearchProfile = { id: string; name: string | null; username: string | null; avatar_url: string | null; cover_url: string | null; bio: string | null };
 type CheckinRow = { user_id: string; created_at: string; venues: { name?: string | null } | null };
 
@@ -55,32 +53,28 @@ export default function FriendsScreen() {
   const hasLoadedFriendsOnce = useRef(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [isQrVisible, setIsQrVisible] = useState(false);
-  const [nearbyProfiles, setNearbyProfiles] = useState<NearbyProfile[]>([]);
-  const [isLoadingNearby, setIsLoadingNearby] = useState(false);
-  const [nearbyError, setNearbyError] = useState<string | null>(null);
   const [pendingRequests, setPendingRequests] = useState<PendingRequest[]>([]);
   const [requestsError, setRequestsError] = useState<string | null>(null);
   const [respondingRequestId, setRespondingRequestId] = useState<number | null>(null);
   const [activeSubTab, setActiveSubTab] = useState<"friends" | "requests">("friends");
-  const tabMotion = useRef(new Animated.Value(1)).current;
+  // 0 = Amigos, 1 = Solicitudes: el indicador, los paneles y el botón QR siguen el mismo valor.
   const tabIndicator = useRef(new Animated.Value(0)).current;
   const [tabBarWidth, setTabBarWidth] = useState(0);
   const [storyViewerUserId, setStoryViewerUserId] = useState<string | null>(null);
   const [storyViewerStoryId, setStoryViewerStoryId] = useState<string | null>(null);
-  const tabIndex = ["friends", "requests"].indexOf(activeSubTab);
+  const tabIndex = activeSubTab === "requests" ? 1 : 0;
   useEffect(() => {
-    tabMotion.setValue(0.96);
-    const animation = Animated.parallel([
-      Animated.spring(tabMotion, { toValue: 1, useNativeDriver: true, speed: 20, bounciness: 4 }),
-      Animated.spring(tabIndicator, { toValue: tabIndex, useNativeDriver: true, speed: 24, bounciness: 5 }),
-    ]);
+    const animation = Animated.timing(tabIndicator, { toValue: tabIndex, duration: 220, easing: Easing.out(Easing.cubic), useNativeDriver: true });
     animation.start();
     return () => {
       animation.stop();
-      tabMotion.stopAnimation();
       tabIndicator.stopAnimation();
     };
-  }, [activeSubTab, tabIndex, tabIndicator, tabMotion]);
+  }, [tabIndex, tabIndicator]);
+  const selectSubTab = (section: "friends" | "requests") => {
+    Keyboard.dismiss();
+    setActiveSubTab(section);
+  };
   const [publicSearchResults, setPublicSearchResults] = useState<PublicSearchProfile[]>([]);
   const [isSearchingPublic, setIsSearchingPublic] = useState(false);
   const handleStoryViewerClose = useCallback(() => {
@@ -98,31 +92,6 @@ export default function FriendsScreen() {
     setStoryViewerUserId(typeof routeStoryUserId === "string" ? routeStoryUserId : null);
     setStoryViewerStoryId(typeof routeStoryId === "string" ? routeStoryId : null);
   }, [routeStoryId, routeStoryUserId, routeSubTab]);
-
-  const fetchNearbyProfiles = useCallback(async () => {
-    if (!user) return;
-    try {
-      setIsLoadingNearby(true);
-      setNearbyError(null);
-      const permission = await Location.getForegroundPermissionsAsync();
-      if (permission.status !== Location.PermissionStatus.GRANTED) {
-        setNearbyError("Activa la ubicación desde el Menú para descubrir personas cercanas.");
-        return;
-      }
-      const current = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
-      const { data, error } = await supabase.rpc("find_nearby_profiles", {
-        p_lat: current.coords.latitude,
-        p_lng: current.coords.longitude,
-        p_radius_km: 5,
-      });
-      if (error) throw error;
-      setNearbyProfiles((data ?? []) as NearbyProfile[]);
-    } catch {
-      setNearbyError("No se pudieron buscar personas cercanas. Revisa tu conexión e inténtalo de nuevo.");
-    } finally {
-      setIsLoadingNearby(false);
-    }
-  }, [user]);
 
   const fetchPendingRequests = useCallback(async () => {
     if (!user) return;
@@ -335,7 +304,7 @@ export default function FriendsScreen() {
           ? "Cargando tus conexiones…"
           : friendsInBars > 0
             ? `${friendsInBars} amigos en bares`
-            : "Conecta con personas cerca de ti";
+            : "Tus conexiones en Junta2";
 
   const handleRefresh = useCallback(async () => {
     setIsRefreshing(true);
@@ -459,21 +428,23 @@ export default function FriendsScreen() {
         <View className="flex-1">
           <View className="mb-6">
             <Text className="mb-2 text-3xl font-bold text-foreground">{sectionHeading}</Text>
-            <Text className="text-sm text-muted">{sectionSubtitle}</Text>
+            <Text numberOfLines={1} className="text-sm text-muted">{sectionSubtitle}</Text>
           </View>
 
           <View onLayout={(event) => setTabBarWidth(event.nativeEvent.layout.width)} className="mb-4 flex-row rounded-xl border p-1" style={{ borderColor: colors.border, backgroundColor: colors.surface, position: "relative" }}>
-            <Animated.View pointerEvents="none" style={{ position: "absolute", bottom: 3, left: "1.5%", width: tabBarWidth > 0 ? tabBarWidth / 2 - 4 : 0, height: 3, borderRadius: 2, backgroundColor: colors.primary, transform: [{ translateX: tabIndicator.interpolate({ inputRange: [0, 1, 2, 3], outputRange: [0, Math.max(0, tabBarWidth / 4), Math.max(0, tabBarWidth / 2), Math.max(0, (tabBarWidth * 3) / 4)] }) }] }} />
+            {tabBarWidth > 0 ? (
+              <Animated.View pointerEvents="none" style={{ position: "absolute", bottom: 3, left: 16, width: tabBarWidth / 2 - 32, height: 3, borderRadius: 2, backgroundColor: colors.primary, transform: [{ translateX: tabIndicator.interpolate({ inputRange: [0, 1], outputRange: [0, tabBarWidth / 2] }) }] }} />
+            ) : null}
             {(["friends", "requests"] as const).map((section) => (
               <Pressable
                 key={section}
-                onPress={() => setActiveSubTab(section)}
+                onPress={() => selectSubTab(section)}
                 accessibilityRole="tab"
                 accessibilityState={{ selected: activeSubTab === section }}
                 accessibilityLabel={section === "friends" ? "Ver mis amigos" : `Ver solicitudes${pendingRequests.length ? `, ${pendingRequests.length} pendientes` : ""}`}
                 style={{ flex: 1, minHeight: 44, alignItems: "center", justifyContent: "center", borderRadius: 9, paddingHorizontal: 3, paddingVertical: 9, backgroundColor: "transparent", position: "relative" }}
               >
-                <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.82} style={{ color: activeSubTab === section ? colors.primary : colors.foreground, fontSize: 12.5, fontWeight: activeSubTab === section ? "800" : "600" }}>
+                <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.82} style={{ color: activeSubTab === section ? colors.primary : colors.foreground, fontSize: 13, fontWeight: "700" }}>
                   {section === "friends" ? "Amigos" : "Solicitudes"}
                 </Text>
                 {section === "requests" && pendingRequests.length > 0 ? (
@@ -503,95 +474,10 @@ export default function FriendsScreen() {
             ))}
           </View>
 
-          <Animated.View style={{ flex: 1, opacity: tabMotion, transform: [{ translateX: tabMotion.interpolate({ inputRange: [0.96, 1], outputRange: [10, 0] }) }] }}>
-          {activeSubTab === "requests" ? (
-            <View className="mb-5 flex-1 rounded-2xl border p-4" style={{ backgroundColor: colors.surface, borderColor: colors.border }}>
-              <View className="flex-row items-center justify-between">
-                <View>
-                  <Text className="text-base font-bold text-foreground">Solicitudes para conectar</Text>
-                  <Text className="mt-1 text-xs text-muted">Responde cuando estés listo</Text>
-                </View>
-                {pendingRequests.length ? (
-                  <View className="rounded-full px-3 py-1" style={{ backgroundColor: `${colors.primary}20` }}>
-                    <Text className="text-xs font-bold" style={{ color: colors.primary }}>{pendingRequests.length}</Text>
-                  </View>
-                ) : null}
-              </View>
-              {requestsError ? (
-                <View className="mt-3 rounded-xl border p-3" style={{ borderColor: `${colors.error}66`, backgroundColor: `${colors.error}12` }}>
-                  <Text className="text-sm text-foreground">{requestsError}</Text>
-                  <Pressable onPress={() => void fetchPendingRequests()} accessibilityRole="button" accessibilityLabel="Reintentar cargar solicitudes" style={{ minHeight: 44, justifyContent: "center" }}>
-                    <Text className="font-bold" style={{ color: colors.primary }}>Reintentar</Text>
-                  </Pressable>
-                </View>
-              ) : null}
-              {pendingRequests.length === 0 && !requestsError ? <Text className="mt-4 text-sm text-muted">No tienes solicitudes pendientes.</Text> : null}
-              {pendingRequests.map((request) => (
-                <View
-                  key={request.id}
-                  className="mt-4 rounded-2xl border p-4"
-                  style={{ borderColor: colors.border, backgroundColor: colors.background }}
-                >
-                  <Pressable
-                    onPress={() => router.push(`/profile/${request.senderId}`)}
-                    className="flex-row items-center gap-3"
-                  >
-                    <View className="h-12 w-12 items-center justify-center overflow-hidden rounded-full" style={{ backgroundColor: `${colors.primary}22` }}>
-                      {request.avatarUrl ? (
-                        <ExpoImage source={avatarSource(request.avatarUrl)} style={{ width: 48, height: 48 }} contentFit="cover" cachePolicy={AVATAR_CACHE_POLICY} />
-                      ) : (
-                        <Text className="text-lg font-bold" style={{ color: colors.primary }}>{getInitials(request.name)}</Text>
-                      )}
-                    </View>
-                    <View className="flex-1">
-                      <Text className="font-semibold text-foreground">{request.name}</Text>
-                      <Text className="mt-1 text-xs text-muted">Toca para ver su perfil</Text>
-                    </View>
-                  </Pressable>
-                  {request.message ? (
-                    <Text className="mt-1 text-sm leading-5 text-muted">“{request.message}”</Text>
-                  ) : null}
-                  <View className="mt-4 flex-row gap-3">
-                    <Pressable
-                      disabled={respondingRequestId === request.id}
-                      onPress={() => void respondToRequest(request.id, "accepted")}
-                      style={({ pressed }) => ({
-                        flex: 1,
-                        minHeight: 48,
-                        alignItems: "center",
-                        justifyContent: "center",
-                        borderRadius: 10,
-                        backgroundColor: colors.primary,
-                        paddingVertical: 10,
-                        opacity: respondingRequestId === request.id ? 0.55 : pressed ? 0.8 : 1,
-                      })}
-                    >
-                      {respondingRequestId === request.id ? <ActivityIndicator color={colors.background} /> : <Text className="text-sm font-bold text-background">Aceptar</Text>}
-                    </Pressable>
-                    <Pressable
-                      disabled={respondingRequestId === request.id}
-                      onPress={() => void respondToRequest(request.id, "rejected")}
-                      style={({ pressed }) => ({
-                        flex: 1,
-                        minHeight: 48,
-                        alignItems: "center",
-                        justifyContent: "center",
-                        borderRadius: 10,
-                        borderWidth: 1,
-                        borderColor: colors.border,
-                        paddingVertical: 10,
-                        opacity: respondingRequestId === request.id ? 0.55 : pressed ? 0.7 : 1,
-                      })}
-                    >
-                      <Text className="text-sm font-semibold text-foreground">Rechazar</Text>
-                    </Pressable>
-                  </View>
-                </View>
-              ))}
-            </View>
-          ) : null}
-
-          <View style={{ flex: 1, display: activeSubTab === "friends" ? "flex" : "none" }}>
+          {/* Los dos paneles quedan montados y se deslizan juntos: cambiar de pestaña no remonta ni redimensiona nada. */}
+          <View style={{ flex: 1, overflow: "hidden" }}>
+          <Animated.View style={{ flex: 1, width: "200%", flexDirection: "row", transform: [{ translateX: tabIndicator.interpolate({ inputRange: [0, 1], outputRange: [0, -tabBarWidth] }) }] }}>
+          <View style={{ width: "50%" }} pointerEvents={tabIndex === 0 ? "auto" : "none"} accessibilityElementsHidden={tabIndex !== 0} importantForAccessibility={tabIndex === 0 ? "auto" : "no-hide-descendants"}>
           <View
             className="mb-3 flex-row items-center gap-3 rounded-xl border px-4 py-3"
             style={{ backgroundColor: colors.surface, borderColor: colors.border }}
@@ -652,25 +538,6 @@ export default function FriendsScreen() {
             </View>
           ) : null}
 
-          {isLoadingNearby ? <ActivityIndicator color={colors.primary} /> : null}
-          {nearbyError ? <Text className="mb-2 text-xs text-muted">{nearbyError}</Text> : null}
-          {nearbyProfiles.length > 0 ? (
-            <View className="mb-4">
-              <Text className="mb-2 text-xs font-bold uppercase tracking-wider text-muted">Cerca de ti</Text>
-              {nearbyProfiles.slice(0, 8).map((profile) => (
-                <Pressable
-                  key={profile.id}
-                  onPress={() => router.push(`/profile/${profile.id}`)}
-                  className="mb-2 flex-row items-center gap-3 rounded-xl border p-3"
-                  style={{ borderColor: colors.border, backgroundColor: colors.surface }}
-                >
-                  <Text className="flex-1 font-semibold text-foreground">{profile.name ?? "Usuario"}</Text>
-                  <Text className="text-xs text-muted">{profile.distance_km.toFixed(1)} km</Text>
-                </Pressable>
-              ))}
-            </View>
-          ) : null}
-
           {loadError ? <View className="mb-3 rounded-xl border p-3" style={{ borderColor: `${colors.error}66`, backgroundColor: `${colors.error}12` }}><Text className="text-sm text-foreground">{loadError}</Text><Pressable onPress={() => void handleRefresh()} accessibilityRole="button" accessibilityLabel="Reintentar cargar amigos" style={{ minHeight: 44, justifyContent: "center" }}><Text className="font-bold" style={{ color: colors.primary }}>Reintentar</Text></Pressable></View> : null}
           {isLoading ? (
             <View accessibilityLabel="Cargando amigos" className="gap-2"><View className="h-16 rounded-2xl" style={{ backgroundColor: `${colors.border}55` }} /><View className="h-16 rounded-2xl" style={{ backgroundColor: `${colors.border}55` }} /><View className="h-16 rounded-2xl" style={{ backgroundColor: `${colors.border}55` }} /></View>
@@ -681,12 +548,93 @@ export default function FriendsScreen() {
               keyExtractor={(item) => item.id}
               renderItem={renderFriendCard}
               ListEmptyComponent={<Text className="text-muted">Aún no tienes amigos conectados.</Text>}
-              contentContainerStyle={{ paddingBottom: 40 }}
+              contentContainerStyle={{ paddingBottom: 96 }}
+              keyboardShouldPersistTaps="handled"
             />
           )}
           </View>
 
+          <View style={{ width: "50%" }} pointerEvents={tabIndex === 1 ? "auto" : "none"} accessibilityElementsHidden={tabIndex !== 1} importantForAccessibility={tabIndex === 1 ? "auto" : "no-hide-descendants"}>
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={{ paddingBottom: 40 }}
+              refreshControl={<RefreshControl refreshing={isRefreshing} onRefresh={() => void handleRefresh()} tintColor={colors.primary} colors={[colors.primary]} />}
+            >
+              {requestsError ? (
+                <View className="mb-3 rounded-xl border p-3" style={{ borderColor: `${colors.error}66`, backgroundColor: `${colors.error}12` }}>
+                  <Text className="text-sm text-foreground">{requestsError}</Text>
+                  <Pressable onPress={() => void fetchPendingRequests()} accessibilityRole="button" accessibilityLabel="Reintentar cargar solicitudes" style={{ minHeight: 44, justifyContent: "center" }}>
+                    <Text className="font-bold" style={{ color: colors.primary }}>Reintentar</Text>
+                  </Pressable>
+                </View>
+              ) : null}
+              {pendingRequests.length === 0 && !requestsError ? <Text className="py-10 text-center text-sm text-muted">No tienes solicitudes pendientes.</Text> : null}
+              {pendingRequests.map((request) => (
+                <View
+                  key={request.id}
+                  className="mb-3 rounded-2xl border p-4"
+                  style={{ borderColor: colors.border, backgroundColor: colors.surface }}
+                >
+                  <Pressable
+                    onPress={() => router.push(`/profile/${request.senderId}`)}
+                    className="flex-row items-center gap-3"
+                  >
+                    <View className="h-12 w-12 items-center justify-center overflow-hidden rounded-full" style={{ backgroundColor: `${colors.primary}22` }}>
+                      {request.avatarUrl ? (
+                        <ExpoImage source={avatarSource(request.avatarUrl)} style={{ width: 48, height: 48 }} contentFit="cover" cachePolicy={AVATAR_CACHE_POLICY} />
+                      ) : (
+                        <Text className="text-lg font-bold" style={{ color: colors.primary }}>{getInitials(request.name)}</Text>
+                      )}
+                    </View>
+                    <View className="flex-1">
+                      <Text className="font-semibold text-foreground">{request.name}</Text>
+                      <Text className="mt-1 text-xs text-muted">Toca para ver su perfil</Text>
+                    </View>
+                  </Pressable>
+                  {request.message ? (
+                    <Text className="mt-1 text-sm leading-5 text-muted">“{request.message}”</Text>
+                  ) : null}
+                  <View className="mt-4 flex-row gap-3">
+                    <Pressable
+                      disabled={respondingRequestId === request.id}
+                      onPress={() => void respondToRequest(request.id, "accepted")}
+                      style={({ pressed }) => ({
+                        flex: 1,
+                        minHeight: 48,
+                        alignItems: "center",
+                        justifyContent: "center",
+                        borderRadius: 10,
+                        backgroundColor: colors.primary,
+                        paddingVertical: 10,
+                        opacity: respondingRequestId === request.id ? 0.55 : pressed ? 0.8 : 1,
+                      })}
+                    >
+                      {respondingRequestId === request.id ? <ActivityIndicator color={colors.background} /> : <Text className="text-sm font-bold text-background">Aceptar</Text>}
+                    </Pressable>
+                    <Pressable
+                      disabled={respondingRequestId === request.id}
+                      onPress={() => void respondToRequest(request.id, "rejected")}
+                      style={({ pressed }) => ({
+                        flex: 1,
+                        minHeight: 48,
+                        alignItems: "center",
+                        justifyContent: "center",
+                        borderRadius: 10,
+                        borderWidth: 1,
+                        borderColor: colors.border,
+                        paddingVertical: 10,
+                        opacity: respondingRequestId === request.id ? 0.55 : pressed ? 0.7 : 1,
+                      })}
+                    >
+                      <Text className="text-sm font-semibold text-foreground">Rechazar</Text>
+                    </Pressable>
+                  </View>
+                </View>
+              ))}
+            </ScrollView>
+          </View>
           </Animated.View>
+          </View>
         </View>
 
         {/* Solo el visor, para abrir el Estado al tocar el anillo de un avatar. */}
@@ -694,32 +642,12 @@ export default function FriendsScreen() {
           <StoriesScreen embedded viewerOnly requestedUserId={storyViewerUserId} requestedStoryId={storyViewerStoryId} onViewerClose={handleStoryViewerClose} />
         ) : null}
 
-        {activeSubTab === "friends" ? (
-          <View pointerEvents="box-none" style={{ position: "absolute", right: 16, bottom: 18, alignItems: "center", gap: 6 }}>
-            <Pressable
-              disabled={isLoadingNearby}
-              onPress={() => void fetchNearbyProfiles()}
-              accessibilityRole="button"
-              accessibilityLabel="Ver personas cercanas"
-              style={({ pressed }) => ({
-                width: 44,
-                height: 44,
-                borderRadius: 22,
-                alignItems: "center",
-                justifyContent: "center",
-                backgroundColor: colors.surface,
-                borderWidth: 1,
-                borderColor: colors.border,
-                shadowColor: "#000",
-                shadowOpacity: 0.16,
-                shadowRadius: 8,
-                shadowOffset: { width: 0, height: 3 },
-                elevation: 5,
-                opacity: isLoadingNearby ? 0.55 : pressed ? 0.78 : 1,
-              })}
-            >
-              {isLoadingNearby ? <ActivityIndicator color={colors.primary} size="small" /> : <IconSymbol name="location.fill" size={20} color={colors.foreground} />}
-            </Pressable>
+          <Animated.View
+            pointerEvents={tabIndex === 0 ? "box-none" : "none"}
+            accessibilityElementsHidden={tabIndex !== 0}
+            importantForAccessibility={tabIndex === 0 ? "auto" : "no-hide-descendants"}
+            style={{ position: "absolute", right: 16, bottom: 18, opacity: tabIndicator.interpolate({ inputRange: [0, 1], outputRange: [1, 0] }) }}
+          >
             <Pressable
               onPress={() => setIsQrVisible(true)}
               accessibilityRole="button"
@@ -743,8 +671,7 @@ export default function FriendsScreen() {
             >
               <IconSymbol name="qrcode" size={27} color={colors.background} />
             </Pressable>
-          </View>
-        ) : null}
+          </Animated.View>
 
         <Modal visible={isQrVisible} transparent animationType="slide" onRequestClose={() => setIsQrVisible(false)}>
           <View style={{ flex: 1, backgroundColor: "rgba(0,0,0,0.6)", justifyContent: "center", padding: 24 }}>

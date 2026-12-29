@@ -134,7 +134,7 @@ export function SideMenu({ visible, onClose }: { visible: boolean; onClose: () =
           </View>
           <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingTop: 8 }}>
             {row("Perfil", "person-outline", () => { onClose(); router.push("/(tabs)/profile"); })}
-            <Pressable onPress={() => { onClose(); router.push("/juntes" as never); }} accessibilityRole="button" accessibilityLabel={juntesBadge ? `Juntes, ${juntesBadge} pendientes` : "Juntes"} style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: 14, minHeight: 52, paddingHorizontal: 16, backgroundColor: `${colors.primary}1A`, opacity: pressed ? 0.6 : 1 })}>
+            <Pressable onPress={() => { onClose(); router.push("/juntes" as never); }} accessibilityRole="button" accessibilityLabel={juntesBadge ? `Juntes, ${juntesBadge} pendientes` : "Juntes"} style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: 14, minHeight: 52, paddingHorizontal: 16, opacity: pressed ? 0.6 : 1 })}>
               <Ionicons name="people" size={22} color={colors.primary} />
               <Text style={{ flex: 1, fontSize: 15, fontWeight: "800", color: colors.primary }}>Juntes</Text>
               {juntesBadge ? (
@@ -143,6 +143,7 @@ export function SideMenu({ visible, onClose }: { visible: boolean; onClose: () =
                 </View>
               ) : null}
             </Pressable>
+            {row("Descubre", "globe-outline", () => { onClose(); router.push("/descubre" as never); })}
             {row("Configuración de privacidad", "shield-outline", () => setPrivacyOpen((open) => !open), colors.foreground, privacyOpen ? "chevron-up" : "chevron-down")}
             {privacyOpen ? (
               <View>

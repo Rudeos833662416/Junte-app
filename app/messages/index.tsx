@@ -10,6 +10,7 @@ import {
 import MaterialIcons from "@expo/vector-icons/MaterialIcons";
 import { Image } from "expo-image";
 import { router, useFocusEffect } from "expo-router";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ScreenContainer } from "@/components/screen-container";
 import { useAuth } from "@/hooks/use-auth";
 import { useColors } from "@/hooks/use-colors";
@@ -38,6 +39,7 @@ import { AVATAR_CACHE_POLICY, avatarSource } from "@/lib/avatar-cache";
 import { useBlockStates } from "@/lib/blocking";
 import { ConversationActions } from "@/components/conversation-actions";
 import { MessageTicks } from "@/components/message-ticks";
+import { NewChatSheet } from "@/components/new-chat-sheet";
 import * as Haptics from "expo-haptics";
 
 type Conversation = CachedConversation;
@@ -75,6 +77,8 @@ function sortByLastAtDesc(list: Conversation[]): Conversation[] {
 
 export default function MessagesInboxScreen({ embedded = false, asTab = false }: { embedded?: boolean; asTab?: boolean }) {
   const colors = useColors();
+  const insets = useSafeAreaInsets();
+  const [newChatOpen, setNewChatOpen] = useState(false);
   const { user } = useAuth({ autoFetch: true });
   const userId = user?.id;
   const { revision } = useAppRefresh();
@@ -301,7 +305,7 @@ export default function MessagesInboxScreen({ embedded = false, asTab = false }:
       <View className="flex-1 items-center justify-center py-20">
         <Text className="text-base font-semibold text-foreground">Sin mensajes todavía</Text>
         <Text className="mt-2 text-center text-sm text-muted">
-          Escribe a un amigo desde su perfil para empezar una conversación.
+          Toca el botón de abajo para escribirle a un amigo.
         </Text>
       </View>
     ),
@@ -361,7 +365,7 @@ export default function MessagesInboxScreen({ embedded = false, asTab = false }:
             data={items}
             keyExtractor={(item) => item.otherId}
             ListEmptyComponent={empty}
-            contentContainerStyle={{ flexGrow: 1, paddingBottom: 24 }}
+            contentContainerStyle={{ flexGrow: 1, paddingBottom: 96 }}
             refreshControl={
               <RefreshControl
                 refreshing={refreshing}
@@ -490,6 +494,33 @@ export default function MessagesInboxScreen({ embedded = false, asTab = false }:
           />
         </>
       )}
+      {!embedded ? (
+        <Pressable
+          onPress={() => setNewChatOpen(true)}
+          accessibilityRole="button"
+          accessibilityLabel="Nuevo chat"
+          style={({ pressed }) => ({
+            position: "absolute",
+            right: 20,
+            // En la pestaña, la barra inferior ya reserva su espacio.
+            bottom: 20 + (asTab ? 0 : insets.bottom),
+            width: 60,
+            height: 60,
+            borderRadius: 30,
+            alignItems: "center",
+            justifyContent: "center",
+            backgroundColor: pressed ? colors.primaryPressed : colors.primary,
+            shadowColor: "#000",
+            shadowOpacity: 0.24,
+            shadowRadius: 10,
+            shadowOffset: { width: 0, height: 5 },
+            elevation: 7,
+          })}
+        >
+          <MaterialIcons name="add-comment" size={26} color={colors.onPrimary} />
+        </Pressable>
+      ) : null}
+      <NewChatSheet visible={newChatOpen} onClose={() => setNewChatOpen(false)} />
       {selected ? (
         <ConversationActions
           otherId={selected.otherId}
