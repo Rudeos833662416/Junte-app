@@ -28,7 +28,9 @@ describe("Correcciones críticas solicitadas", () => {
   });
 
   it("mantiene Home simple y usa Inicio en la barra inferior", () => {
-    expect(home).toContain("Ver amigos en el mapa");
+    expect(home).toContain("<FriendsToastingPill");
+    expect(home).not.toContain("Ver amigos en el mapa");
+    expect(home).not.toContain("¿Dónde estás?");
     expect(home).not.toContain('IconSymbol name="calendar"');
     expect(home).not.toContain(">Online<");
     expect(home).not.toContain("Ubicación automática");

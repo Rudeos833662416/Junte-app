@@ -122,7 +122,7 @@ export default function AdminVenuesScreen() {
       const { data, error } = await supabase
         .from("venues")
         .select(
-          "id, name, address, description, city, website_url, facebook_url, instagram_url, tiktok_url, whatsapp_number, latitude, longitude, admin_rank, admin_photo_url",
+          "id, name, address, description, city, website_url, facebook_url, instagram_url, tiktok_url, whatsapp_number, latitude, longitude, admin_rank, admin_photo_url, category, opening_hours, venue_status, rating, active_promotion",
         )
         .neq("source", "device")
         .order("admin_rank", { ascending: true, nullsFirst: false })
@@ -131,7 +131,7 @@ export default function AdminVenuesScreen() {
         const fallback = await supabase
           .from("venues")
           .select(
-            "id, name, address, description, city, website_url, facebook_url, instagram_url, tiktok_url, whatsapp_number, latitude, longitude, admin_rank, admin_photo_url",
+            "id, name, address, description, city, website_url, facebook_url, instagram_url, tiktok_url, whatsapp_number, latitude, longitude, admin_rank, admin_photo_url, category, opening_hours, venue_status, rating, active_promotion",
           )
           .neq("source", "device")
           .order("admin_rank", { ascending: true, nullsFirst: false })

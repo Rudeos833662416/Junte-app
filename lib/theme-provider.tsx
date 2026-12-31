@@ -10,7 +10,8 @@ type ThemeContextValue = {
   setColorScheme: (scheme: ColorScheme) => void;
 };
 
-export const THEME_PREFERENCE_KEY = "junta2-theme-preference-v1";
+// v2: el oscuro pasa a ser el modo principal, así que lo guardado antes se ignora una vez.
+export const THEME_PREFERENCE_KEY = "junta2-theme-preference-v2";
 
 const ThemeContext = createContext<ThemeContextValue | null>(null);
 

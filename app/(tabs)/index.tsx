@@ -1,5 +1,7 @@
 import { ScreenContainer } from "@/components/screen-container";
 import { DrinkCircle } from "@/components/drink-circle";
+import { FriendsToastingPill } from "@/components/friends-toasting-pill";
+import { HomePlaceBar } from "@/components/home-place-bar";
 import { SideMenu } from "@/components/side-menu";
 import StoriesScreen from "@/app/(tabs)/stories";
 import Ionicons from "@expo/vector-icons/Ionicons";
@@ -7,9 +9,15 @@ import { ActivityUnreadBadge } from "@/components/activity-unread-badge";
 import { IconSymbol } from "@/components/ui/icon-symbol";
 import { useAuth } from "@/hooks/use-auth";
 import { useColors } from "@/hooks/use-colors";
+import { useFriendsToasting } from "@/hooks/use-friends-toasting";
+import { useHomePlace } from "@/hooks/use-home-place";
+import { DRINKS, findDrink, type Drink } from "@/lib/drinks";
+import { suggestVenues, venueAtPosition } from "@/lib/home-place";
+import { playToastSound } from "@/lib/toast-sound";
 import { useThemeContext } from "@/lib/theme-provider";
 import { useAppRefresh } from "@/lib/app-refresh";
 import { supabase } from "@/lib/supabase";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useRouter } from "expo-router";
 import * as Haptics from "expo-haptics";
 import Constants from "expo-constants";
@@ -25,9 +33,14 @@ type Coordinates = { latitude: number; longitude: number };
 type ActiveCheckin = {
   id: number;
   venueId: number | null;
-  venueName: string;
-  createdAt: string;
+  venueName: string | null;
+  startedAt: number;
+  expiresAt: number;
 };
+
+/** Duración que fija `start_my_checkin` en la base de datos. */
+const TOAST_MS = 30 * 60_000;
+const LAST_DRINK_KEY = "junta2:last-drink:v1";
 
 type CheckinVisibility = "friends" | "everyone" | "friends_except";
 
@@ -52,7 +65,30 @@ export default function HomeScreen() {
   const [exceptPickerOpen, setExceptPickerOpen] = useState(false);
   const hasLoadedHomeOnce = useRef(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [drink, setDrink] = useState<Drink>(DRINKS[0]);
+  const { venues, position } = useHomePlace(user?.id, activeCheckin?.id);
+  const friendsToasting = useFriendsToasting(user?.id);
+  const insideVenue = useMemo(() => venueAtPosition(venues, position), [position, venues]);
+  const suggestions = useMemo(() => suggestVenues(venues, position, drink), [drink, position, venues]);
 
+  useEffect(() => {
+    void AsyncStorage.getItem(LAST_DRINK_KEY).then((stored) => {
+      const last = findDrink(stored);
+      if (last) setDrink(last);
+    }).catch(() => undefined);
+  }, []);
+
+  const changeDrink = useCallback((next: Drink) => {
+    setDrink(next);
+    void AsyncStorage.setItem(LAST_DRINK_KEY, next.variant).catch(() => undefined);
+  }, []);
+
+  // El brindis vence solo: el vaso se vacía a tiempo aunque no llegue ningún aviso.
+  useEffect(() => {
+    if (!activeCheckin) return;
+    const timer = setTimeout(() => setActiveCheckin(null), Math.max(0, activeCheckin.expiresAt - Date.now()));
+    return () => clearTimeout(timer);
+  }, [activeCheckin]);
 
   const visibilityLabel = useMemo(() => {
     if (checkinVisibility === "everyone") return "Todos";
@@ -70,7 +106,7 @@ export default function HomeScreen() {
     try {
       const { data: checkinData, error: checkinError } = await supabase
         .from("checkins")
-        .select("id, venue_id, created_at, venues(name)")
+        .select("id, venue_id, created_at, expires_at, venues(name)")
         .eq("user_id", user.id)
         .eq("status", "active")
         .eq("is_active", true)
@@ -85,8 +121,9 @@ export default function HomeScreen() {
         setActiveCheckin({
           id: checkinData.id,
           venueId: checkinData.venue_id,
-          venueName: venueInfo?.name ?? "Cerca de tu zona",
-          createdAt: checkinData.created_at,
+          venueName: venueInfo?.name ?? null,
+          startedAt: Date.parse(checkinData.created_at),
+          expiresAt: checkinData.expires_at ? Date.parse(checkinData.expires_at) : Date.parse(checkinData.created_at) + TOAST_MS,
         });
       } else {
         setActiveCheckin(null);
@@ -211,9 +248,11 @@ export default function HomeScreen() {
       setActiveCheckin({
         id: result.id,
         venueId: result.venue_id,
-        venueName: result.venue_name ?? "Cerca de tu zona",
-        createdAt: result.created_at,
+        venueName: result.venue_name,
+        startedAt: Date.parse(result.created_at),
+        expiresAt: Date.parse(result.created_at) + TOAST_MS,
       });
+      void playToastSound();
 
       const isExpoGo = Constants.appOwnership === "expo";
       if (Platform.OS !== "web" && !isExpoGo) await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -337,18 +376,16 @@ export default function HomeScreen() {
             paddingBottom: floatingTabBar(width, insets.bottom).space + 16,
           }} showsVerticalScrollIndicator={false}>
           <View>
-            <View className="items-center gap-2">
-              <Text className="text-4xl font-bold text-foreground">
-                {isCheckedIn ? "¡Brindis activo!" : "¿Dónde estás?"}
-              </Text>
-              {isCheckedIn ? (
-                <Text className="text-center text-base text-muted">Brindando desde tu ubicación actual</Text>
-              ) : null}
-            </View>
+            <HomePlaceBar
+              drink={drink}
+              toastingAt={activeCheckin ? (activeCheckin.venueName ? { name: activeCheckin.venueName, venue: venues.find((venue) => venue.id === activeCheckin.venueId) ?? null } : null) : undefined}
+              inside={insideVenue}
+              suggestions={suggestions}
+            />
 
           <View className="items-center">
             {!isCheckedIn ? (
-              <View style={{ width: "100%", alignItems: "center", marginTop: Math.max(10, u(91) - 39), marginBottom: Math.max(4, u(63) - 31), zIndex: 40 }}>
+              <View style={{ width: "100%", alignItems: "center", marginTop: 12, marginBottom: Math.max(16, u(90) - 17), zIndex: 40 }}>
                 <View style={{ position: "relative", alignItems: "center" }}>
                   <Pressable
                     onPress={() => {
@@ -433,17 +470,19 @@ export default function HomeScreen() {
                   ) : null}
                 </View>
               </View>
-            ) : null}
+            ) : <View style={{ height: 32 }} />}
 
             <DrinkCircle
+              drink={drink}
+              onDrinkChange={changeDrink}
               active={isCheckedIn}
+              startedAt={activeCheckin?.startedAt ?? null}
+              expiresAt={activeCheckin?.expiresAt ?? null}
               disabled={isSubmitting}
               onToggle={() => {
                 if (isCheckedIn) void handleCheckOut();
                 else void handleCheckIn();
               }}
-              activeColor={colors.success}
-              idleColor={colors.primary}
             />
 
             {!isCheckedIn && exceptPickerOpen ? (
@@ -505,19 +544,8 @@ export default function HomeScreen() {
             ) : null}
           </View>
 
-            <View style={{ marginTop: Math.max(20, u(55) - 11) }}>
-              <Pressable
-                onPress={() => router.push("/(tabs)/map")}
-                style={({ pressed }) => ({
-                  alignItems: "center",
-                  borderRadius: 14,
-                  paddingVertical: 14,
-                  backgroundColor: colorScheme === "light" ? colors.surface : "#0D0D0D",
-                  opacity: pressed ? 0.7 : 1,
-                })}
-              >
-                <Text className="font-semibold text-foreground">Ver amigos en el mapa</Text>
-              </Pressable>
+            <View style={{ marginTop: Math.max(24, u(103) - 17) }}>
+              <FriendsToastingPill activity={friendsToasting} />
             </View>
           </View>
         </ScrollView>

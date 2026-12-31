@@ -1,105 +1,47 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  Animated,
-  PanResponder,
-  Pressable,
-  Text,
-  View,
-  Platform,
-  useWindowDimensions,
-} from "react-native";
+import Ionicons from "@expo/vector-icons/Ionicons";
 import * as Haptics from "expo-haptics";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Animated, PanResponder, Platform, Pressable, Text, View, useWindowDimensions } from "react-native";
+import Svg, { Circle } from "react-native-svg";
+import { DrinkGlass } from "@/components/drink-glass";
 import { useColors } from "@/hooks/use-colors";
-
-export type DrinkCategoryId = "cerveza" | "cocteles" | "whisky" | "licor" | "vino" | "sin_alcohol";
-
-type DrinkCategory = {
-  id: DrinkCategoryId;
-  label: string;
-  emoji: string;
-  variants: string[];
-};
-
-export const DRINK_CATEGORIES: DrinkCategory[] = [
-  {
-    id: "cerveza",
-    label: "Cerveza",
-    emoji: "🍺",
-    variants: ["Lager", "IPA", "Stout", "Pilsner", "Trigo"],
-  },
-  {
-    id: "cocteles",
-    label: "Cócteles",
-    emoji: "🍸",
-    variants: ["Mojito", "Margarita", "Negroni", "Daiquiri", "Old Fashioned"],
-  },
-  {
-    id: "whisky",
-    label: "Whisky",
-    emoji: "🥃",
-    variants: ["Scotch", "Bourbon", "Irish", "Rye", "Japanese"],
-  },
-  {
-    id: "licor",
-    label: "Licor",
-    emoji: "🍾",
-    variants: ["Ron", "Tequila", "Vodka", "Gin", "Aguardiente"],
-  },
-  {
-    id: "vino",
-    label: "Vino",
-    emoji: "🍷",
-    variants: ["Tinto", "Blanco", "Rosado", "Espumoso", "Cava"],
-  },
-  {
-    id: "sin_alcohol",
-    label: "Sin alcohol",
-    emoji: "🥤",
-    variants: ["Mocktail", "Refresco", "Agua", "Jugo", "Café"],
-  },
-];
+import { stepDrink, stepDrinkCategory, type Drink } from "@/lib/drinks";
 
 type Props = {
+  drink: Drink;
+  onDrinkChange: (drink: Drink) => void;
   active: boolean;
+  /** Inicio y fin del brindis en curso: el aro muestra el tiempo que queda. */
+  startedAt: number | null;
+  expiresAt: number | null;
   disabled?: boolean;
   onToggle: () => void;
-  activeColor: string;
-  idleColor: string;
-  onSelectionChange?: (categoryId: DrinkCategoryId, variant: string) => void;
 };
 
 const SWIPE_THRESHOLD = 36;
+const RING_WIDTH = 5;
 
-export function DrinkCircle({
-  active,
-  disabled,
-  onToggle,
-  activeColor,
-  idleColor,
-  onSelectionChange,
-}: Props) {
+function remainingFraction(startedAt: number | null, expiresAt: number | null) {
+  if (startedAt == null || expiresAt == null || expiresAt <= startedAt) return 1;
+  return Math.min(1, Math.max(0, (expiresAt - Date.now()) / (expiresAt - startedAt)));
+}
+
+export function DrinkCircle({ drink, onDrinkChange, active, startedAt, expiresAt, disabled, onToggle }: Props) {
   const colors = useColors();
   const { width: screenWidth } = useWindowDimensions();
   // Diámetro proporcional a la referencia (285 de 672 px de ancho).
   const SIZE = Math.round((Math.min(screenWidth, 500) * 285) / 672);
-  const [categoryIndex, setCategoryIndex] = useState(0);
-  const [variantIndex, setVariantIndex] = useState(0);
+  const RING = SIZE + 34;
+  const radius = (RING - RING_WIDTH) / 2;
+  const circumference = 2 * Math.PI * radius;
+  const [remaining, setRemaining] = useState(1);
   const pulse = useRef(new Animated.Value(0)).current;
-  const moved = useRef(false);
-
-  const category = DRINK_CATEGORIES[categoryIndex] ?? DRINK_CATEGORIES[0];
-  const variant = category.variants[variantIndex] ?? category.variants[0];
 
   useEffect(() => {
-    onSelectionChange?.(category.id, variant);
-  }, [category.id, variant, onSelectionChange]);
-
-  useEffect(() => {
-    if (!active) {
-      pulse.stopAnimation();
-      pulse.setValue(0);
-      return;
-    }
+    if (!active) return;
+    const update = () => setRemaining(remainingFraction(startedAt, expiresAt));
+    update();
+    const timer = setInterval(update, 15_000);
     const loop = Animated.loop(
       Animated.sequence([
         Animated.timing(pulse, { toValue: 1, duration: 900, useNativeDriver: true }),
@@ -107,153 +49,100 @@ export function DrinkCircle({
       ]),
     );
     loop.start();
-    return () => loop.stop();
-  }, [active, pulse]);
+    return () => {
+      clearInterval(timer);
+      loop.stop();
+    };
+  }, [active, expiresAt, pulse, startedAt]);
 
-  const hapticLight = useCallback(() => {
-    if (Platform.OS !== "web") void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-  }, []);
-
-  const changeCategory = useCallback(
-    (delta: number) => {
-      setCategoryIndex((current) => (current + delta + DRINK_CATEGORIES.length) % DRINK_CATEGORIES.length);
-      setVariantIndex(0);
-      hapticLight();
-    },
-    [hapticLight],
-  );
-
-  const changeVariant = useCallback(
-    (delta: number) => {
-      setVariantIndex((current) => {
-        const list = DRINK_CATEGORIES[categoryIndex]?.variants ?? [""];
-        return (current + delta + list.length) % list.length;
-      });
-      hapticLight();
-    },
-    [categoryIndex, hapticLight],
-  );
-
-  const panResponder = useMemo(
-    () =>
-      PanResponder.create({
-        onStartShouldSetPanResponder: () => !disabled,
-        onStartShouldSetPanResponderCapture: () => !disabled,
-        onMoveShouldSetPanResponder: (_, g) =>
-          !disabled && (Math.abs(g.dx) > 6 || Math.abs(g.dy) > 6),
-        onMoveShouldSetPanResponderCapture: (_, g) =>
-          !disabled && (Math.abs(g.dx) > 6 || Math.abs(g.dy) > 6),
-        onPanResponderTerminationRequest: () => false,
-        onPanResponderGrant: () => {
-          moved.current = false;
-        },
-        onPanResponderMove: (_, g) => {
-          if (Math.abs(g.dx) > 12 || Math.abs(g.dy) > 12) moved.current = true;
-        },
-        onPanResponderRelease: (_, g) => {
-          const absX = Math.abs(g.dx);
-          const absY = Math.abs(g.dy);
-
-          if (absX > SWIPE_THRESHOLD && absX > absY) {
-            changeVariant(g.dx < 0 ? 1 : -1);
-            return;
-          }
-          if (absY > SWIPE_THRESHOLD && absY > absX) {
-            changeCategory(g.dy < 0 ? 1 : -1);
-            return;
-          }
-
-          if (!moved.current && !disabled) {
-            onToggle();
-          }
-        },
-      }),
-    [changeCategory, changeVariant, disabled, onToggle],
-  );
-
-  const haloScale = pulse.interpolate({ inputRange: [0, 1], outputRange: [1, 1.08] });
-  const haloOpacity = pulse.interpolate({ inputRange: [0, 1], outputRange: [0.35, 0.7] });
-  const circleColor = active ? activeColor : idleColor;
+  const panResponder = useMemo(() => {
+    const change = (next: Drink) => {
+      onDrinkChange(next);
+      if (Platform.OS !== "web") void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    };
+    return PanResponder.create({
+      onStartShouldSetPanResponder: () => !disabled,
+      onStartShouldSetPanResponderCapture: () => !disabled,
+      onMoveShouldSetPanResponder: (_, g) => !disabled && (Math.abs(g.dx) > 6 || Math.abs(g.dy) > 6),
+      onMoveShouldSetPanResponderCapture: (_, g) => !disabled && (Math.abs(g.dx) > 6 || Math.abs(g.dy) > 6),
+      onPanResponderTerminationRequest: () => false,
+      onPanResponderRelease: (event, g) => {
+        const absX = Math.abs(g.dx);
+        const absY = Math.abs(g.dy);
+        if (absX > SWIPE_THRESHOLD && absX > absY) return change(stepDrink(drink, g.dx < 0 ? 1 : -1));
+        if (absY > SWIPE_THRESHOLD && absY > absX) return change(stepDrinkCategory(drink, g.dy < 0 ? 1 : -1));
+        if (absX > 12 || absY > 12) return;
+        // Los hijos no reciben toques, así que locationX siempre es relativo al círculo.
+        const x = event.nativeEvent.locationX;
+        if (x < SIZE * 0.22) return change(stepDrink(drink, -1));
+        if (x > SIZE * 0.78) return change(stepDrink(drink, 1));
+        onToggle();
+      },
+    });
+  }, [SIZE, disabled, drink, onDrinkChange, onToggle]);
 
   return (
-    <View style={{ alignItems: "center", width: SIZE + 24 }}>
-      <View style={{ width: SIZE + 24, height: SIZE + 24, alignItems: "center", justifyContent: "center" }}>
+    <View style={{ alignItems: "center" }}>
+      <View style={{ width: RING, height: RING, alignItems: "center", justifyContent: "center" }}>
         {active ? (
           <Animated.View
             pointerEvents="none"
             style={{
               position: "absolute",
-              width: SIZE + 18,
-              height: SIZE + 18,
-              borderRadius: (SIZE + 18) / 2,
-              backgroundColor: activeColor,
-              opacity: haloOpacity,
-              transform: [{ scale: haloScale }],
+              width: SIZE + 16,
+              height: SIZE + 16,
+              borderRadius: (SIZE + 16) / 2,
+              backgroundColor: colors.primary,
+              opacity: pulse.interpolate({ inputRange: [0, 1], outputRange: [0.2, 0.5] }),
+              transform: [{ scale: pulse.interpolate({ inputRange: [0, 1], outputRange: [1, 1.05] }) }],
             }}
           />
         ) : null}
+        <Svg width={RING} height={RING} pointerEvents="none" style={{ position: "absolute", transform: [{ rotate: "-90deg" }] }}>
+          <Circle cx={RING / 2} cy={RING / 2} r={radius} stroke={colors.primary} strokeOpacity={0.25} strokeWidth={RING_WIDTH} fill="none" />
+          <Circle
+            cx={RING / 2}
+            cy={RING / 2}
+            r={radius}
+            stroke={colors.primary}
+            strokeWidth={RING_WIDTH}
+            strokeLinecap="round"
+            fill="none"
+            strokeDasharray={circumference}
+            strokeDashoffset={circumference * (1 - (active ? remaining : 1))}
+          />
+        </Svg>
 
         <View
           {...panResponder.panHandlers}
+          accessible
           accessibilityRole="button"
-          accessibilityLabel={
-            active
-              ? `Brindando con ${category.label} ${variant}. Toca para terminar.`
-              : `${category.label}, ${variant}. Desliza vertical para tipo, horizontal para marca. Toca para brindar.`
-          }
-          style={{
-            width: SIZE,
-            height: SIZE,
-            borderRadius: SIZE / 2,
-            backgroundColor: circleColor,
-            alignItems: "center",
-            justifyContent: "center",
-            opacity: disabled ? 0.7 : 1,
-            borderWidth: active ? 3 : 0,
-            borderColor: "rgba(255,255,255,0.35)",
+          accessibilityState={{ disabled: Boolean(disabled), selected: active }}
+          accessibilityLabel={active ? `Brindando con ${drink.categoryLabel} ${drink.variant}` : `Brindar con ${drink.categoryLabel} ${drink.variant}`}
+          accessibilityHint="Usa aumentar o disminuir para cambiar de bebida"
+          accessibilityActions={[{ name: "activate" }, { name: "increment" }, { name: "decrement" }]}
+          onAccessibilityAction={({ nativeEvent }) => {
+            if (disabled) return;
+            if (nativeEvent.actionName === "activate") onToggle();
+            else onDrinkChange(stepDrink(drink, nativeEvent.actionName === "increment" ? 1 : -1));
           }}
+          style={{ width: SIZE, height: SIZE, borderRadius: SIZE / 2, backgroundColor: colors.primary, opacity: disabled ? 0.85 : 1 }}
         >
-          <Text style={{ fontSize: 64, lineHeight: 72 }}>{category.emoji}</Text>
-          <Text
-            numberOfLines={1}
-            style={{
-              marginTop: 4,
-              color: "#FFFFFF",
-              fontWeight: "800",
-              fontSize: 15,
-              maxWidth: SIZE - 36,
-              textAlign: "center",
-            }}
-          >
-            {variant}
-          </Text>
-          <Text
-            style={{
-              marginTop: 2,
-              color: "#FFFFFF",
-              fontSize: 11,
-              fontWeight: "600",
-            }}
-          >
-            {category.label}
-          </Text>
+          <View pointerEvents="none" style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
+            <Ionicons name="chevron-back" size={22} color="rgba(255,255,255,0.75)" style={{ position: "absolute", left: 10 }} />
+            <Ionicons name="chevron-forward" size={22} color="rgba(255,255,255,0.75)" style={{ position: "absolute", right: 10 }} />
+            <DrinkGlass variant={drink.variant} filled={active} height={Math.round(SIZE * 0.6)} />
+            <Text numberOfLines={1} style={{ marginTop: 2, maxWidth: SIZE - 56, textAlign: "center", color: "#FFFFFF", fontWeight: "800", fontSize: 16 }}>
+              {drink.variant}
+            </Text>
+            <Text style={{ marginTop: 1, color: "#FFFFFF", fontSize: 12, fontWeight: "600" }}>{drink.categoryLabel}</Text>
+          </View>
         </View>
       </View>
 
-      <Text
-        style={{
-          marginTop: 16,
-          fontSize: 17,
-          fontWeight: "700",
-          color: active ? activeColor : colors.foreground,
-        }}
-      >
-        {active ? "¡Brindando!" : "Toca para brindar"}
-      </Text>
-
       {active ? (
-        <Pressable onPress={onToggle} disabled={disabled} hitSlop={8} style={{ marginTop: 4 }}>
-          <Text style={{ fontSize: 12, color: colors.muted }}>Toca de nuevo para terminar</Text>
+        <Pressable onPress={onToggle} disabled={disabled} accessibilityRole="button" hitSlop={10} style={{ marginTop: 10 }}>
+          <Text style={{ fontSize: 13, fontWeight: "600", color: colors.foreground }}>Terminar brindis</Text>
         </Pressable>
       ) : null}
     </View>
